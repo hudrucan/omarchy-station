@@ -209,9 +209,15 @@ pub fn generateSelfSigned(cert_path: [:0]const u8, key_path: [:0]const u8, hostn
     _ = c.X509_gmtime_adj(c.X509_getm_notAfter(x), 10 * 365 * 24 * 3600);
     _ = c.X509_set_pubkey(x, pkey);
 
-    const name = c.X509_get_subject_name(x);
-    _ = c.X509_NAME_add_entry_by_txt(name, "CN", c.MBSTRING_ASC, hostname.ptr, -1, -1, 0);
-    _ = c.X509_set_issuer_name(x, name);
+    const name = c.X509_NAME_new() orelse return error.CertificateFailed;
+    defer c.X509_NAME_free(name);
+    if (c.X509_NAME_add_entry_by_txt(name, "CN", c.MBSTRING_ASC, hostname.ptr, -1, -1, 0) != 1 or
+        c.X509_set_subject_name(x, name) != 1 or
+        c.X509_set_issuer_name(x, name) != 1)
+    {
+        logErrors("certificate name");
+        return error.CertificateFailed;
+    }
 
     var v3: c.X509V3_CTX = undefined;
     c.X509V3_set_ctx(&v3, x, x, null, null, 0);

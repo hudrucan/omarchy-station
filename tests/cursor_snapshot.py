@@ -88,19 +88,33 @@ def change_cursor(shape):
     time.sleep(.2)
 
 
+def enter_fixture(motion, fixture):
+    # A compositor warp alone does not give the client pointer focus in a nested
+    # session without a pointer device. Send the same Wayland motion an RDP client does.
+    x, y = fixture['at']
+    motion.stdin.write(f'{x + 80} {y + 80}\n')
+    motion.stdin.flush()
+
+
 try:
     protocol_dir = subprocess.check_output(
         ['pkg-config', '--variable=pkgdatadir', 'wayland-protocols'], text=True).strip()
-    protocol = pathlib.Path(protocol_dir) / 'stable/xdg-shell/xdg-shell.xml'
-    for mode, output in [('client-header', 'xdg-shell-client-protocol.h'),
-                         ('private-code', 'xdg-shell-protocol.c')]:
-        subprocess.run(['wayland-scanner', mode, str(protocol), str(tmp / output)], check=True)
     flags = shlex.split(subprocess.check_output(
         ['pkg-config', '--cflags', '--libs', 'wayland-client'], text=True))
-    subprocess.run(['cc', '-Wall', '-Wextra', '-Werror', '-I', str(tmp),
-                    str(pathlib.Path(__file__).with_name('cursor_shm.c')),
-                    str(tmp / 'xdg-shell-protocol.c'), '-o', str(tmp / 'cursor-shm'),
-                    *flags], check=True)
+    tests_dir = pathlib.Path(__file__).resolve().parent
+    fixtures = [
+        ('cursor-shm', 'cursor_shm.c', 'xdg-shell',
+         pathlib.Path(protocol_dir) / 'stable/xdg-shell/xdg-shell.xml'),
+        ('cursor-motion', 'cursor_motion.c', 'virtual-pointer',
+         tests_dir.parent / 'protocols/wlr-virtual-pointer-unstable-v1.xml'),
+    ]
+    for executable, source, protocol, xml in fixtures:
+        for mode, suffix in [('client-header', 'client-protocol.h'), ('private-code', 'protocol.c')]:
+            subprocess.run(['wayland-scanner', mode, str(xml), str(tmp / f'{protocol}-{suffix}')],
+                           check=True)
+        subprocess.run(['cc', '-Wall', '-Wextra', '-Werror', '-I', str(tmp),
+                        str(tests_dir / source), str(tmp / f'{protocol}-protocol.c'),
+                        '-o', str(tmp / executable), *flags], check=True)
     with (tmp / 'hyprland.log').open('w') as log:
         children.append(subprocess.Popen(['Hyprland', '--config', str(config)], env=env,
                                         stdout=log, stderr=log, start_new_session=True))
@@ -124,6 +138,9 @@ try:
     theme = snapshot()
     assert isinstance(theme, list), f'Theme snapshot: {theme}'
     assert snapshot(theme[5])[6] == 'same'
+    motion = subprocess.Popen([str(tmp / 'cursor-motion'), '800', '600'], env=env,
+                              stdin=subprocess.PIPE, text=True, start_new_session=True)
+    children.append(motion)
     with (tmp / 'fixture.log').open('w') as log:
         children.append(subprocess.Popen(['quickshell', '-n', '-p', str(tmp)], env=env,
                                         stdout=log, stderr=log, start_new_session=True))
@@ -135,8 +152,7 @@ try:
         time.sleep(.1)
     else:
         raise RuntimeError('Cursor fixture timed out')
-    x, y = fixture['at']
-    hypr('eval', f'hl.dispatch(hl.dsp.cursor.move({{x={x + 80},y={y + 80}}}))')
+    enter_fixture(motion, fixture)
     time.sleep(.2)
     arrow = snapshot()
     assert isinstance(arrow, list), f'Wayland cursor snapshot: {arrow}'
@@ -162,8 +178,7 @@ try:
         time.sleep(.1)
     else:
         raise RuntimeError('SHM cursor fixture timed out')
-    x, y = fixture['at']
-    hypr('eval', f'hl.dispatch(hl.dsp.cursor.move({{x={x + 80},y={y + 80}}}))')
+    enter_fixture(motion, fixture)
     time.sleep(.2)
 
     def shm_shape(shape):
