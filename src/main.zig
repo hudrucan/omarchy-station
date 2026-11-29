@@ -63,6 +63,8 @@ const usage =
     \\  --session-starter FILE executable returning the Hyprland instance and Wayland
     \\                         socket, one per line (default /usr/lib/omastation/omastation-session-start)
     \\  --lock-command CMD     locks the session on disconnect (default omarchy-system-lock)
+    \\  --no-headless-lock     with no monitor lit at start (a machine without one), do
+    \\                         not lock the session before listening
     \\  --helper-socket PATH   root helper fencing the desk (default /run/omastation/helper.sock)
     \\  --require-fence        refuse sessions when the desk cannot be fenced
     \\  --reconnect-grace S    after a connection is lost to the network, keep the remote
@@ -188,6 +190,8 @@ const Options = struct {
     login: bool = false,
     session_starter: [:0]const u8 = "/usr/lib/omastation/omastation-session-start",
     lock_command: []const u8 = "omarchy-system-lock",
+    /// No monitor lit at start: lock the session before listening (session/headless.zig).
+    headless_lock: bool = true,
     helper_socket: [:0]const u8 = "/run/omastation/helper.sock",
     require_fence: bool = false,
     reconnect_grace_s: u32 = omastation.server.conn.default_reconnect_grace_ms / 1000,
@@ -365,6 +369,11 @@ pub fn main(init: std.process.Init) !void {
         };
         // Bindings back on for keyboard names a previous run may have left without them.
         if (!o.login) omastation.session.textbinds.resetStale(&ipc, gpa);
+        // A machine without a monitor that signed in by itself is locked before anyone can connect.
+        if (!o.login and o.headless_lock) _ = omastation.session.headless.lockAtStart(&ipc, gpa, .{
+            .lock_command = o.lock_command,
+            .status_command = omastation.session.desktop.default_locker_status_command,
+        });
         desktop_cfg = .{
             .login = if (login) |*l| l else null,
             .login_plugin = o.hyprland_plugin,
@@ -506,6 +515,8 @@ fn parseOptions(arena: std.mem.Allocator, args: []const [:0]const u8, first: usi
             i += 1;
         } else if (std.mem.eql(u8, a, "--no-pam")) {
             o.no_pam = true;
+        } else if (std.mem.eql(u8, a, "--no-headless-lock")) {
+            o.headless_lock = false;
         } else if (std.mem.eql(u8, a, "--no-hybrid-ex")) {
             o.hybrid_ex = false;
         } else if (std.mem.eql(u8, a, "--insecure-allow-tls")) {
