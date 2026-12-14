@@ -395,6 +395,8 @@ pub const Kernel = struct {
     }
 
     fn startSession(k: *Kernel, m: *Mount, fd: i32) !void {
+        const fl = c.fcntl(fd, c.F_GETFL);
+        if (fl < 0 or c.fcntl(fd, c.F_SETFL, fl | c.O_NONBLOCK) < 0) return error.SessionFailed;
         var argv0 = "omastation".*;
         var argv = [_:null]?[*:0]u8{&argv0};
         var args: c.struct_fuse_args = .{ .argc = 1, .argv = @ptrCast(&argv), .allocated = 0 };
@@ -407,8 +409,6 @@ pub const Kernel = struct {
         var name_buf: [32]u8 = undefined;
         const dev = try std.fmt.bufPrintSentinel(&name_buf, "/dev/fd/{d}", .{fd}, 0);
         if (c.fuse_session_mount(se, dev.ptr) != 0) return error.SessionFailed;
-        const fl = c.fcntl(fd, c.F_GETFL);
-        _ = c.fcntl(fd, c.F_SETFL, fl | c.O_NONBLOCK);
         m.se = se;
         m.fd = fd;
         k.watch(fd);
