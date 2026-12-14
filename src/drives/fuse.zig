@@ -336,12 +336,17 @@ pub const Kernel = struct {
         defer k.gpa.free(opts);
         const argv = [_:null]?[*:0]const u8{ "fusermount3", "-o", opts.ptr, "--", m.path.ptr };
         const envp = [_:null]?[*:0]const u8{env};
+        try k.watch(sv[0]);
+        errdefer k.unwatch(sv[0]);
         const pid = try spawn(sv[1], &argv, &envp);
         m.pid = pid;
         m.comm = sv[0];
         m.pidfd = c.pidfd_open(pid, 0);
-        k.watch(m.comm);
-        if (m.pidfd >= 0) k.watch(m.pidfd);
+        // The pidfd is optional. The socket still reports mount failure.
+        if (m.pidfd >= 0) k.watch(m.pidfd) catch {
+            _ = c.close(m.pidfd);
+            m.pidfd = -1;
+        };
     }
 
     /// `fusermount3 -u -z -q -- path`; null if it cannot run.
@@ -354,9 +359,9 @@ pub const Kernel = struct {
         };
     }
 
-    fn watch(k: *Kernel, fd: i32) void {
+    fn watch(k: *Kernel, fd: i32) !void {
         var ev: c.struct_epoll_event = .{ .events = c.EPOLLIN, .data = .{ .fd = fd } };
-        _ = c.epoll_ctl(k.epfd, c.EPOLL_CTL_ADD, fd, &ev);
+        if (c.epoll_ctl(k.epfd, c.EPOLL_CTL_ADD, fd, &ev) != 0) return error.EpollFailed;
     }
 
     fn unwatch(k: *Kernel, fd: i32) void {
@@ -408,10 +413,11 @@ pub const Kernel = struct {
         errdefer c.fuse_session_destroy(se);
         var name_buf: [32]u8 = undefined;
         const dev = try std.fmt.bufPrintSentinel(&name_buf, "/dev/fd/{d}", .{fd}, 0);
+        try k.watch(fd);
+        errdefer k.unwatch(fd);
         if (c.fuse_session_mount(se, dev.ptr) != 0) return error.SessionFailed;
         m.se = se;
         m.fd = fd;
-        k.watch(fd);
         m.handler.setReplier(.{ .ptr = m, .vtable = &replier_vtable });
     }
 
@@ -941,4 +947,10 @@ fn refAll(comptime T: type) void {
             _ = &@field(T, d);
         }
     }
+}
+
+test "Kernel without mounts rejects an invalid epoll registration" {
+    var k = try Kernel.init(std.testing.allocator);
+    defer k.deinit();
+    try std.testing.expectError(error.EpollFailed, k.watch(-1));
 }
