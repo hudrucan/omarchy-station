@@ -2585,7 +2585,10 @@ pub const Session = struct {
                 continue;
             }
             // cancel swap-removes all requests of this device.
+            const before = s.pending.count();
             try s.removeDevice(item.request.device_id);
+            // Only accepted devices get requests; should that ever change, move on rather than spin.
+            if (s.pending.count() == before) i += 1;
         }
         return s.events.items;
     }
