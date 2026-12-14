@@ -64,6 +64,11 @@ pub const State = struct {
         s.composite = &.{};
     }
 
+    fn layoutChanged(s: *State) void {
+        s.generation +%= 1;
+        @memset(s.composite, 0);
+    }
+
     pub fn count(s: *const State) usize {
         var n: usize = 0;
         for (s.slots) |slot| n += @intFromBool(slot != null and slot.?.surface_id != null);
@@ -392,7 +397,7 @@ pub fn onLayout(c: *Conn, d: *Desktop, layout: *const disp.Layout) Error!void {
     const w: u16 = @intCast(d.width());
     const h: u16 = @intCast(d.height());
     log.info("{s}: relayout: {d} output(s), desktop {d}x{d}", .{ c.peer, d.outputCount(), w, h });
-    c.surfaces.generation +%= 1;
+    c.surfaces.layoutChanged();
     c.width = w;
     c.height = h;
     if (d.outputCount() > 1) {
@@ -468,4 +473,12 @@ test "composite admission waits for the legacy frame acknowledgement" {
     // A refused frame must not touch the capture sources.
     var d: Desktop = undefined;
     try std.testing.expect(!try pumpComposite(&c, &d));
+}
+
+test "composite layout change clears holes even at unchanged dimensions" {
+    var pixels: [8]u8 = @splat(255);
+    var s: State = .{ .composite = &pixels, .composite_w = 2, .composite_h = 1 };
+    s.layoutChanged();
+    try std.testing.expectEqual(1, s.generation);
+    try std.testing.expect(std.mem.allEqual(u8, &pixels, 0));
 }
