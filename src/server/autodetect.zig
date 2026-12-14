@@ -232,15 +232,7 @@ pub fn connectTime(conn: *Conn) conn_mod.Error!void {
 
 /// Reads one client PDU before `deadline`; false when time is up.
 fn waitAnswer(conn: *Conn, deadline: i64) conn_mod.Error!bool {
-    const left = deadline - conn_mod.nowMs();
-    if (left <= 0) return false;
-    if (!conn.t.hasPending()) {
-        var fds = [_]c.struct_pollfd{.{ .fd = conn.t.fd, .events = c.POLLIN, .revents = 0 }};
-        const n = c.poll(&fds, fds.len, @intCast(left));
-        if (n < 0) return true;
-        if (n == 0) return false;
-    }
-    const pdu = try conn.t.next();
+    const pdu = try readBefore(&conn.t, deadline) orelse return false;
     if (pdu.kind != .tpkt) return true; // no fast-path input before activation
     switch (try mcs.parseClientPdu(try x224.parseData(pdu.data))) {
         .send_data_request => |sdr| {
@@ -403,4 +395,44 @@ test "rates that keep moving on a distant link run until settled_rounds, as on a
     try std.testing.expectEqual(first_round, p.size);
     try std.testing.expect(!p.server_clock);
     try std.testing.expectEqual(@as(?u64, 500), p.result_kbps);
+}
+
+const transport = @import("../net/transport.zig");
+const socket = @import("../net/socket.zig");
+
+fn readBefore(t: *transport.Transport, deadline: i64) transport.Error!?transport.Pdu {
+    try socket.setNonBlocking(t.fd, true);
+    const result = readUntil(t, deadline);
+    try socket.setNonBlocking(t.fd, false);
+    return result;
+}
+
+fn readUntil(t: *transport.Transport, deadline: i64) transport.Error!?transport.Pdu {
+    while (conn_mod.nowMs() < deadline) {
+        return t.next() catch |err| switch (err) {
+            error.WouldBlock => {
+                const left = deadline - conn_mod.nowMs();
+                if (left <= 0) return null;
+                var fds = [_]c.struct_pollfd{.{ .fd = t.fd, .events = if (t.readWantsWrite()) c.POLLOUT else c.POLLIN, .revents = 0 }};
+                if (c.poll(&fds, 1, @intCast(left)) == 0) return null;
+                continue;
+            },
+            else => return err,
+        };
+    }
+    return null;
+}
+
+test "partial PDU survives a detection timeout" {
+    var fds: [2]c_int = undefined;
+    try std.testing.expectEqual(0, c.socketpair(c.AF_UNIX, c.SOCK_STREAM, 0, &fds));
+    defer _ = c.close(fds[1]);
+    var t = transport.Transport.init(fds[0]);
+    defer t.deinit();
+    try socket.writeAll(fds[1], &.{0});
+    try std.testing.expect(try readBefore(&t, conn_mod.nowMs() + 10) == null);
+    try std.testing.expectEqual(1, t.end - t.start);
+    try socket.writeAll(fds[1], &.{2});
+    const pdu = try t.next();
+    try std.testing.expectEqualSlices(u8, &.{ 0, 2 }, pdu.data);
 }
