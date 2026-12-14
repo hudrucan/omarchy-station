@@ -1474,12 +1474,14 @@ test "GPU: AVC420 at an odd size converts as the even size with the edges repeat
                 gpa.free(a);
                 gpa.free(b);
             };
+            var intel_vpp = true;
             for (y, uv, [_]u32{ w, ew }, [_]u32{ h, eh }) |py, puv, pw, ph| {
                 var enc = Encoder.init(gpa, .{ .width = pw, .height = ph, .crop = false, .rate_control = .cqp, .conversion = conversion, .verify = true }) catch |err| switch (err) {
                     error.Unsupported, error.VaInit, error.OpenDevice => return error.SkipZigTest,
                     else => return err,
                 };
                 defer enc.deinit();
+                intel_vpp = intel_vpp and enc.opts.conversion == .vpp and std.mem.startsWith(u8, enc.vendor, "Intel iHD");
                 const px = try gpa.alloc(u8, @as(usize, pw) * ph * 4);
                 defer gpa.free(px);
                 fillColourPattern(px, pw, ph, w, h);
@@ -1488,8 +1490,13 @@ test "GPU: AVC420 at an odd size converts as the even size with the edges repeat
                 _ = try enc.encode(px, @as(usize, pw) * 4, false, &out);
                 try enc.readInput(.main, w, h, py, puv);
             }
-            try testing.expectEqualSlices(u8, y[1], y[0]);
-            try testing.expectEqualSlices(u8, uv[1], uv[0]);
+            // Intel iHD VPP can differ by one code value between a coded-size
+            // destination with a region and a whole even-sized surface.
+            for ([_][2][]u8{ y, uv }) |plane| {
+                if (intel_vpp) {
+                    for (plane[0], plane[1]) |a, b| try testing.expect(@max(a, b) - @min(a, b) <= 1);
+                } else try testing.expectEqualSlices(u8, plane[1], plane[0]);
+            }
         }
     }
 }
