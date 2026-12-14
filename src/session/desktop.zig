@@ -207,9 +207,7 @@ pub const Desktop = struct {
     events_fd: c_int = -1,
     events_buf: [4096]u8 = undefined,
     events_len: usize = 0,
-    /// A config reload re-applies remote mode once the burst of reloads settles (see reload_settle_ms).
-    reapply_due_ms: ?i64 = null,
-    reapply_first_ms: i64 = 0,
+    reload: ReloadBurst = .{},
     helper_fd: c_int = -1,
     helper_buf: [64]u8 = undefined,
     helper_len: usize = 0,
@@ -997,7 +995,7 @@ pub const Desktop = struct {
                     // A fresh Lua state: no watch, no pending reports.
                     d.scale_watch = false;
                     d.own_rules = @splat(.{});
-                    d.noteReload(nowMs());
+                    if (d.reload.note(nowMs())) d.applyReload();
                 }
                 if (std.mem.startsWith(u8, line, "monitoradded>>")) d.onMonitorAdded(line["monitoradded>>".len..]);
                 if (std.mem.startsWith(u8, line, "bell>>")) d.bells +|= 1;
@@ -1016,21 +1014,40 @@ pub const Desktop = struct {
         }
     }
 
-    /// Omarchy reloads the config several times within seconds (autostart, theme, monitors), and
-    /// re-applying remote mode is a dozen synchronous IPC calls: once per burst, after it settles.
-    const reload_settle_ms = 150;
-    /// A steady stream of reloads still gets remote mode back this soon.
-    const reload_settle_max_ms = 1000;
+    /// Restore the output immediately. Only repeat the synchronous IPC if another
+    /// reload dropped the rules before the burst settled.
+    const ReloadBurst = struct {
+        const reload_settle_ms = 150;
+        const reload_settle_max_ms = 1000;
 
-    fn noteReload(d: *Desktop, now: i64) void {
-        if (d.reapply_due_ms == null) d.reapply_first_ms = now;
-        d.reapply_due_ms = @min(now + reload_settle_ms, d.reapply_first_ms + reload_settle_max_ms);
-    }
+        due_ms: ?i64 = null,
+        first_ms: i64 = 0,
+        trailing: bool = false,
+
+        fn note(b: *ReloadBurst, now: i64) bool {
+            // A reload can arrive before the timer is serviced. One pass covers both.
+            if (b.due_ms == null or now >= b.due_ms.?) {
+                b.* = .{ .first_ms = now, .due_ms = now + reload_settle_ms };
+                return true;
+            }
+            b.trailing = true;
+            b.due_ms = @min(now + reload_settle_ms, b.first_ms + reload_settle_max_ms);
+            return false;
+        }
+
+        fn expire(b: *ReloadBurst, now: i64) bool {
+            const due = b.due_ms orelse return false;
+            if (now < due) return false;
+            defer b.* = .{};
+            return b.trailing;
+        }
+    };
 
     fn reapplyIfDue(d: *Desktop, now: i64) void {
-        const due = d.reapply_due_ms orelse return;
-        if (now < due) return;
-        d.reapply_due_ms = null;
+        if (d.reload.expire(now)) d.applyReload();
+    }
+
+    fn applyReload(d: *Desktop) void {
         d.reapplyRemoteMode();
         // cursor:invert may have changed.
         if (d.client != null) d.refreshCursorLook();
@@ -1416,7 +1433,7 @@ pub const Desktop = struct {
         };
         // A reload seen while lingering still re-applies remote mode once it settles.
         var wait_ms = @min(until_ms - now, 1000);
-        if (d.reapply_due_ms) |due| wait_ms = @max(0, @min(wait_ms, due - now));
+        if (d.reload.due_ms) |due| wait_ms = @max(0, @min(wait_ms, due - now));
         if (c.poll(&fds, fds.len, @intCast(wait_ms)) < 0) return .none;
         if (fds[0].revents != 0) return .woken;
         d.refenceIfLost();
@@ -3194,25 +3211,35 @@ test "a resize fits the floating windows once settled, not during a desk look, t
     try std.testing.expect(d.fit_windows.due(std.math.maxInt(i64)) == null);
 }
 
-test "a burst of config reloads re-applies remote mode once, after it settles" {
-    var t: TestDesk = .{};
-    try t.start(1);
-    defer t.stop();
-    const d = t.d;
-    d.noteReload(1000);
-    d.noteReload(1100);
-    try std.testing.expectEqual(@as(?i64, 1250), d.reapply_due_ms);
-    // A steady stream is not postponed past reload_settle_max_ms.
-    var now: i64 = 1200;
-    while (now < 3000) : (now += 100) d.noteReload(now);
-    try std.testing.expectEqual(@as(?i64, 2000), d.reapply_due_ms);
-    d.reapplyIfDue(1999);
-    try std.testing.expect(d.reapply_due_ms != null);
-    d.reapplyIfDue(2000);
-    try std.testing.expect(d.reapply_due_ms == null);
-    // The next burst starts its own window.
-    d.noteReload(5000);
-    try std.testing.expectEqual(@as(?i64, 5150), d.reapply_due_ms);
+test "a single config reload re-applies remote mode immediately and only once" {
+    var burst: Desktop.ReloadBurst = .{};
+    try std.testing.expect(burst.note(1000));
+    try std.testing.expect(!burst.expire(1150));
+    try std.testing.expect(burst.due_ms == null);
+    try std.testing.expect(burst.note(1500));
+}
+
+test "a burst of config reloads re-applies remote mode immediately and once after it settles" {
+    var burst: Desktop.ReloadBurst = .{};
+    try std.testing.expect(burst.note(1000));
+    try std.testing.expect(!burst.note(1100));
+    try std.testing.expect(!burst.note(1200));
+    try std.testing.expect(!burst.expire(1349));
+    try std.testing.expect(burst.expire(1350));
+    try std.testing.expect(!burst.expire(1351));
+}
+
+test "a continuous config reload burst forces a trailing pass at the cap" {
+    var burst: Desktop.ReloadBurst = .{};
+    try std.testing.expect(burst.note(1000));
+    var now: i64 = 1100;
+    while (now < 2000) : (now += 100) try std.testing.expect(!burst.note(now));
+    try std.testing.expect(!burst.expire(1999));
+    try std.testing.expect(burst.expire(2000));
+    try std.testing.expect(burst.note(2100));
+    try std.testing.expect(!burst.note(2200));
+    try std.testing.expect(burst.note(2400)); // The timer has not run yet.
+    try std.testing.expect(!burst.expire(2550));
 }
 
 test "Hyprland events split across reads are each handled once" {
