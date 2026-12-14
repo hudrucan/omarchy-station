@@ -42,6 +42,7 @@ pub const Rdpdr = struct {
     /// The client broke the protocol: the channel is ignored.
     broken: bool = false,
     next_ms: i64 = 0,
+    check_io_ms: i64 = 0,
 
     pub fn init(c_: *Conn) vc.Error!?Rdpdr {
         const o = &c_.vc.opts;
@@ -55,7 +56,7 @@ pub const Rdpdr = struct {
             return null;
         };
         const id = next_client_id.fetchAdd(1, .monotonic);
-        const session = rdpdr.Session.init(c_.gpa, .{ .client_id = id }) catch return error.OutOfMemory;
+        const session = rdpdr.Session.init(c_.gpa, .{ .client_id = id, .now_ms = conn_mod.nowMs }) catch return error.OutOfMemory;
         return .{
             .conn = c_,
             .session = session,
@@ -148,8 +149,20 @@ pub const Rdpdr = struct {
 
     pub fn tick(self: *Rdpdr, now_ms: i64) vc.Error!?i64 {
         const d = if (self.drives) |*d| d else return null;
+        if (self.broken) return null;
+        if (self.session.outstanding() != 0 and now_ms >= self.check_io_ms) {
+            self.check_io_ms = now_ms + 1000;
+            const events = self.session.expire(now_ms - 60_000) catch |e| {
+                try self.fail(e);
+                return null;
+            };
+            if (events.len != 0) {
+                d.handleEvents(events);
+                try self.flush();
+            }
+        }
         const busy = if (self.kernel) |k| k.busy() else d.count() > 0;
-        if (!busy) return null;
+        if (!busy) return if (self.session.outstanding() != 0) self.check_io_ms else null;
         if (now_ms >= self.next_ms) {
             d.dispatch();
             try self.flush();

@@ -2246,6 +2246,7 @@ pub const Config = struct {
     /// The user is already logged on (NLA) when rdpdr starts.
     user_logged_on: bool = true,
     max_outstanding: u32 = 1024,
+    now_ms: ?*const fn () i64 = null,
 };
 
 pub const State = enum {
@@ -2341,6 +2342,7 @@ const OpenFile = struct {
 };
 
 const Pending = struct {
+    sent_ms: i64,
     request: Request,
     /// DR_READ_REQ.Length: a read response carries at most that much (2.2.3.4.3).
     read_length: u32 = 0,
@@ -2568,18 +2570,38 @@ pub const Session = struct {
         var i: u32 = 0;
         while (i < r.count) : (i += 1) {
             const id = r.get(i);
-            const index = s.slotIndex(id) orelse continue;
-            const slot = s.devices.orderedRemove(index);
-            const accepted = slot.dev.accepted;
-            s.freeSlot(slot);
-            if (!accepted) continue;
-            try s.cancel(id, null);
-            var f: usize = 0;
-            while (f < s.files.items.len) {
-                if (s.files.items[f].device_id == id) _ = s.files.swapRemove(f) else f += 1;
-            }
-            try s.events.append(s.gpa, .{ .device_removed = id });
+            try s.removeDevice(id);
         }
+    }
+
+    /// Use the same cancellation path for timed-out and unplugged devices.
+    pub fn expire(s: *Session, cutoff_ms: i64) Error![]const Event {
+        s.events.clearRetainingCapacity();
+        var i: usize = 0;
+        while (i < s.pending.count()) {
+            const item = s.pending.values()[i];
+            if (item.sent_ms > cutoff_ms) {
+                i += 1;
+                continue;
+            }
+            // cancel swap-removes all requests of this device.
+            try s.removeDevice(item.request.device_id);
+        }
+        return s.events.items;
+    }
+
+    fn removeDevice(s: *Session, id: u32) Error!void {
+        const index = s.slotIndex(id) orelse return;
+        const slot = s.devices.orderedRemove(index);
+        const accepted = slot.dev.accepted;
+        s.freeSlot(slot);
+        if (!accepted) return;
+        try s.cancel(id, null);
+        var f: usize = 0;
+        while (f < s.files.items.len) {
+            if (s.files.items[f].device_id == id) _ = s.files.swapRemove(f) else f += 1;
+        }
+        try s.events.append(s.gpa, .{ .device_removed = id });
     }
 
     /// Cancels the requests of a device, or of one of its files when `file_id` is set.
@@ -2688,6 +2710,7 @@ pub const Session = struct {
         try s.pending.ensureUnusedCapacity(s.gpa, 1);
         try queue(out, encodeIoRequest, .{sent});
         s.pending.putAssumeCapacity(cid, .{
+            .sent_ms = if (s.config.now_ms) |now| now() else 0,
             .request = .{
                 .device_id = req.device_id,
                 .file_id = req.file_id,
@@ -2954,4 +2977,27 @@ test "an unterminated Client Name Request proceeds to the capability exchange" {
     try std.testing.expectEqual(@as(usize, 2), out.items().len);
     try std.testing.expectEqual(PacketId.core_server_capability, (try decodeHeader(out.items()[0])).packet_id);
     try std.testing.expectEqual(PacketId.core_clientid_confirm, (try decodeHeader(out.items()[1])).packet_id);
+}
+
+test "rdpdr expiry cancels only the stalled drive and reserves late completion ids" {
+    const gpa = std.testing.allocator;
+    var s = try Session.init(gpa, .{ .client_id = 1 });
+    defer s.deinit();
+    var out = Outbox.init(gpa);
+    defer out.deinit();
+    try testReady(&s, &out);
+    const devs = [_]DeviceAnnounce{
+        .{ .device_type = .filesystem, .device_id = 7, .preferred_dos_name = DeviceAnnounce.dos("E:"), .device_data = &.{} },
+        .{ .device_type = .filesystem, .device_id = 8, .preferred_dos_name = DeviceAnnounce.dos("F:"), .device_data = &.{} },
+    };
+    _ = try testFeed(&s, &out, try testMessage(encodeDeviceListAnnounce, .{&devs}));
+    for (devs) |dev| {
+        const id = dev.device_id;
+        try s.pending.put(gpa, id, .{ .sent_ms = id, .request = .{ .device_id = id, .file_id = 0, .completion_id = id, .major = .create, .minor = .none } });
+    }
+    const events = try s.expire(7);
+    try std.testing.expectEqual(2, events.len);
+    try std.testing.expectEqual(7, events[0].io_cancelled.device_id);
+    try std.testing.expectEqual(7, events[1].device_removed);
+    try std.testing.expect(s.cancelled.contains(7) and s.pending.contains(8));
 }
