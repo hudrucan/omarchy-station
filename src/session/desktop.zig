@@ -55,6 +55,7 @@ pub const Options = struct {
     scale_percent: u32 = 100,
     /// TS_UD_CS_CORE.keyboardLayout (Windows KLID); 0 = unknown.
     keyboard_layout: u32 = 0,
+    key_repeat: keyboard.RepeatMode = .server,
     lock_command: []const u8 = "omarchy-system-lock",
     /// Prints the lock screen's status as JSON; exit 127 means another locker, given a fixed settle time.
     locker_status_command: [:0]const u8 = default_locker_status_command,
@@ -589,8 +590,8 @@ pub const Desktop = struct {
             });
         };
         d.kstate = try keyboard.State.init(&d.keymap.?);
-        // Applications never repeat a key of this keyboard: the client does.
-        d.keymap.?.makeUpload();
+        // With client repeat, applications never repeat a key of this keyboard.
+        if (d.opts.key_repeat == .client) d.keymap.?.makeUpload();
         d.vk = try wl.VirtualKeyboard.init(d.client.?);
         try d.vk.?.setKeymap(d.keymap.?.uploadText());
         // Clients follow Set Keyboard Indicators: start from the last connection's locks, else Hyprland's Num Lock default.
@@ -609,6 +610,7 @@ pub const Desktop = struct {
     }
 
     fn repeatRulesOn(d: *Desktop) void {
+        if (d.opts.key_repeat == .server) return;
         const now = nowMs();
         if (!d.repeat_rules.due(now)) return;
         if (!d.repeat_rules.ensure(&d.ipc, d.gpa)) d.repeat_rules.failedAt(now);
@@ -2351,7 +2353,11 @@ pub const Desktop = struct {
         const change = ks.key(ev.evdev, ev.pressed) orelse return;
         // A config reload or a desk look may have dropped the repeat rules.
         d.repeatRulesOn();
-        if (change.repeat) return d.repeatKey(vk, ks, ev.evdev);
+        if (change.repeat) {
+            // Hyprland and applications repeat the held key themselves.
+            if (d.opts.key_repeat == .server) return;
+            return d.repeatKey(vk, ks, ev.evdev);
+        }
         d.rep_key = null;
         if (ev.pressed) d.noteKey();
         try vk.key(ev.evdev, ev.pressed);

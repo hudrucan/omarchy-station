@@ -77,6 +77,9 @@ const usage =
     \\  --alt-drag MODE        Option + drag twins of the SUPER mouse bindings for clients
     \\                         that cannot hold Super during a drag (the Windows App on
     \\                         macOS): auto (default: macOS / iOS clients), on, off
+    \\  --key-repeat MODE      Who repeats a held key: server (default: Hyprland's repeat
+    \\                         settings; a held key stays down, as games expect) or client
+    \\                         (each client repeat is a release and a press)
     \\  --heartbeat S          Server Heartbeat PDUs every S seconds to clients that
     \\                         support them (default 1, as Windows; 0: none)
     \\  --frame-interval MS    target interval between frames, 8..200 ms (default 31,
@@ -201,6 +204,7 @@ const Options = struct {
     require_fence: bool = false,
     reconnect_grace_s: u32 = omastation.server.conn.default_reconnect_grace_ms / 1000,
     alt_drag: omastation.session.altdrag.Mode = .auto,
+    key_repeat: omastation.input.keyboard.RepeatMode = .server,
     hyprland_plugin: ?[:0]const u8 = omastation.session.plugin.default_path,
     capture_backend: omastation.wl.capture.Backend = .ext,
     gpu_capture: bool = true,
@@ -400,6 +404,7 @@ pub fn main(init: std.process.Init) !void {
             .require_fence = o.require_fence,
             .reconnect_grace_ms = o.reconnect_grace_s * 1000,
             .alt_drag = o.alt_drag,
+            .key_repeat = o.key_repeat,
             .binds_state_path = binds_state,
             .console_state_path = console_state,
             .omarchy_blocks_paths = omarchy_blocks,
@@ -555,6 +560,9 @@ fn parseOptions(arena: std.mem.Allocator, args: []const [:0]const u8, first: usi
         } else if (std.mem.eql(u8, a, "--reconnect-grace")) {
             o.reconnect_grace_s = std.fmt.parseInt(u32, val, 10) catch return fail("bad --reconnect-grace");
             if (o.reconnect_grace_s > 24 * 3600) return fail("bad --reconnect-grace");
+            i += 1;
+        } else if (std.mem.eql(u8, a, "--key-repeat")) {
+            o.key_repeat = std.meta.stringToEnum(omastation.input.keyboard.RepeatMode, val) orelse return fail("bad --key-repeat");
             i += 1;
         } else if (std.mem.eql(u8, a, "--alt-drag")) {
             o.alt_drag = std.meta.stringToEnum(omastation.session.altdrag.Mode, val) orelse return fail("bad --alt-drag");
@@ -963,6 +971,7 @@ test "every option the usage text shows with a value consumes it" {
         .{ "--helper-socket", "/h" },
         .{ "--reconnect-grace", "5" },
         .{ "--alt-drag", "on" },
+        .{ "--key-repeat", "client" },
         .{ "--heartbeat", "5" },
         .{ "--hyprland-plugin", "none" },
         .{ "--frame-interval", "31" },

@@ -1,6 +1,7 @@
 //! Keyboard state behind the virtual keyboard. Hyprland does not derive modifiers from
 //! zwp_virtual_keyboard_v1 keys, so a private xkb_state computes and sends them. Key repeat
-//! comes from the client only, as on Windows; the uploaded keymap repeats no key.
+//! comes from Hyprland's repeat settings (`RepeatMode.server`), or from the client only as on
+//! Windows (`RepeatMode.client`, the uploaded keymap repeating no key).
 
 const std = @import("std");
 const c = @import("c");
@@ -8,6 +9,11 @@ const c = @import("c");
 const log = std.log.scoped(.keyboard);
 
 pub const Error = error{ XkbContext, XkbKeymap, XkbState, OutOfMemory };
+
+/// Who repeats a held key. `server`: applications repeat it from Hyprland's `input:repeat_rate`
+/// and `input:repeat_delay`, and the client's repeats are dropped, so a held key stays down
+/// (games). `client`: every client repeat is a release and a press, as on Windows.
+pub const RepeatMode = enum { server, client };
 
 /// XKB rule names (RMLVO). Empty means the libxkbcommon default.
 pub const Names = struct {

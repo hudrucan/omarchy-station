@@ -178,6 +178,7 @@ are negotiated per connection.
 | `--codecs LIST` | Choose a comma-separated list of graphics codecs, `all` (default) or `none`. Use `--codecs avc444` to offer AVC444 even when an AVC client doesn't request it. |
 | `--audio-quality dynamic\|medium\|high` | Set the highest playback quality a client may request. Default is `dynamic`. |
 | `--audio-max-bandwidth <bytes/s>` | Cap the bandwidth estimate for dynamic audio. Lower the default of 176400 for slow links. |
+| `--key-repeat server\|client` | Who repeats a held key: Hyprland's repeat settings (default; a held key stays down for games) or the client. |
 | `--alt-drag auto\|on\|off` | Control Option/Alt mouse bindings; automatic for macOS/iOS clients. |
 
 The startup lock applies to an existing desktop. With `--login`, the listener
