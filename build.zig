@@ -111,6 +111,24 @@ pub fn build(b: *std.Build) void {
     cursorprobe_step.dependOn(&b.addInstallArtifact(cursorprobe, .{}).step);
     cursorprobe_step.dependOn(&run_cursorprobe.step);
 
+    // `zig build test-nested`: window fitting against a nested headless Hyprland (src/nestedtest.zig);
+    // needs Hyprland and Quickshell, run inside a Wayland session.
+    const nestedtest = b.addExecutable(.{
+        .name = "omastation-nestedtest",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/nestedtest.zig"),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+            .imports = &.{
+                .{ .name = "omastation", .module = lib_mod },
+                .{ .name = "c", .module = c_mod },
+            },
+        }),
+    });
+    for (system_libs) |l| nestedtest.root_module.linkSystemLibrary(l, .{});
+    b.step("test-nested", "Fit floating windows on a nested headless Hyprland (needs Hyprland, Quickshell, a Wayland session)").dependOn(&b.addRunArtifact(nestedtest).step);
+
     const window_fit_test = b.addExecutable(.{
         .name = "omastation-window-fit-test",
         .root_module = b.createModule(.{
