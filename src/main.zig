@@ -146,8 +146,8 @@ const usage =
     \\                         PCM 44.1 kHz stereo)
     \\  --audio-max-bandwidth B
     \\                         the most bandwidth Dynamic mode measures, bytes/s
-    \\                         (Windows' RdpsndMaxBandwidth, default 22201: IMA-ADPCM
-    \\                         22.05 kHz stereo or less without AAC)
+    \\                         (default 176400 for 16-bit stereo PCM at 44.1 kHz
+    \\                         without AAC)
     \\  --no-drives            don't redirect the client's drives (with --desktop they
     \\                         appear in $XDG_RUNTIME_DIR/omastation/drives, linked from
     \\                         ~/RDP Drives; mounted by fusermount3, no root needed)

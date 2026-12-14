@@ -484,8 +484,10 @@ pub const default_server_formats = windows_server_formats;
 /// Windows' list without the AAC encoder.
 pub const server_formats_without_aac = acm_server_formats;
 
-/// Windows' default RdpsndMaxBandwidth: Dynamic mode never rates the client above it.
-pub const default_max_bandwidth: u32 = 22201;
+/// Windows' default RdpsndMaxBandwidth, in bytes per second.
+pub const windows_max_bandwidth: u32 = 22201;
+/// Let Dynamic mode use the native PCM mix on fast links.
+pub const default_max_bandwidth: u32 = engine_format.avg_bytes_per_sec;
 
 /// AllowedAudioQualityMode policy: the best mode a client may ask for; others get
 /// DYNAMIC_QUALITY. Windows allows Dynamic only by default.
@@ -1851,6 +1853,27 @@ pub const Server = struct {
         self.streaming = false;
     }
 };
+
+test "dynamic audio starts at native PCM on a fast link and steps down on slow confirms" {
+    const gpa = std.testing.allocator;
+    var srv = Server.init(gpa, .{});
+    defer srv.deinit();
+    var out = Outbox.init(gpa);
+    defer out.deinit();
+    const formats = [_]AudioFormat{ engine_format, af(WAVE_FORMAT_ALAW, 1, 22050, 22050, 1, 8, &.{}) };
+    srv.client = try OwnedFormats.dupe(gpa, &formats);
+    srv.kept = try gpa.alloc(bool, formats.len);
+    keepClientFormats(&formats, srv.kept);
+    try std.testing.expectEqual(@as(?u16, 1), chooseProperFormat(&formats, srv.kept, windows_max_bandwidth));
+
+    srv.bw = srv.cfg.max_bandwidth;
+    srv.negotiated();
+    try std.testing.expectEqual(@as(u32, 176400), srv.bw);
+    try std.testing.expectEqual(@as(?u16, 0), srv.current);
+    srv.stats = .{ .confirms = 10, .delay_ms = 100, .last_wave_bytes = 9000 };
+    try std.testing.expect(try srv.checkResample(1000, &out));
+    try std.testing.expectEqual(@as(?u16, 1), srv.current);
+}
 
 test {
     std.testing.refAllDecls(@This());
