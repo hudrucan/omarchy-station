@@ -207,6 +207,9 @@ pub const Desktop = struct {
     events_fd: c_int = -1,
     events_buf: [4096]u8 = undefined,
     events_len: usize = 0,
+    /// A config reload re-applies remote mode once the burst of reloads settles (see reload_settle_ms).
+    reapply_due_ms: ?i64 = null,
+    reapply_first_ms: i64 = 0,
     helper_fd: c_int = -1,
     helper_buf: [64]u8 = undefined,
     helper_len: usize = 0,
@@ -980,8 +983,11 @@ pub const Desktop = struct {
             }
             if (n < 0) break;
             d.events_len += @intCast(n);
-            while (std.mem.indexOfScalar(u8, d.events_buf[0..d.events_len], '\n')) |nl| {
-                const line = d.events_buf[0..nl];
+            var start: usize = 0;
+            while (std.mem.indexOfScalar(u8, d.events_buf[start..d.events_len], '\n')) |rel| {
+                const nl = start + rel;
+                const line = d.events_buf[start..nl];
+                start = nl + 1;
                 if (std.mem.startsWith(u8, line, "monitor") or std.mem.startsWith(u8, line, "configreloaded")) log.debug("hyprland event: {s}", .{line});
                 if (hypr.parseRuleReport(line)) |r| d.onRuleReport(r);
                 if (std.mem.startsWith(u8, line, "configreloaded>>")) {
@@ -991,9 +997,7 @@ pub const Desktop = struct {
                     // A fresh Lua state: no watch, no pending reports.
                     d.scale_watch = false;
                     d.own_rules = @splat(.{});
-                    d.reapplyRemoteMode();
-                    // cursor:invert may have changed.
-                    if (d.client != null) d.refreshCursorLook();
+                    d.noteReload(nowMs());
                 }
                 if (std.mem.startsWith(u8, line, "monitoradded>>")) d.onMonitorAdded(line["monitoradded>>".len..]);
                 if (std.mem.startsWith(u8, line, "bell>>")) d.bells +|= 1;
@@ -1002,11 +1006,34 @@ pub const Desktop = struct {
                     d.repeat_rules.invalidate();
                     if (d.kstate != null and d.remoteInputAllowed()) d.repeatRulesOn();
                 }
-                std.mem.copyForwards(u8, d.events_buf[0 .. d.events_len - nl - 1], d.events_buf[nl + 1 .. d.events_len]);
-                d.events_len -= nl + 1;
+            }
+            // One move per read, not one per line.
+            if (start > 0) {
+                std.mem.copyForwards(u8, d.events_buf[0 .. d.events_len - start], d.events_buf[start..d.events_len]);
+                d.events_len -= start;
             }
             if (d.events_len == d.events_buf.len) d.events_len = 0; // overlong line: drop
         }
+    }
+
+    /// Omarchy reloads the config several times within seconds (autostart, theme, monitors), and
+    /// re-applying remote mode is a dozen synchronous IPC calls: once per burst, after it settles.
+    const reload_settle_ms = 150;
+    /// A steady stream of reloads still gets remote mode back this soon.
+    const reload_settle_max_ms = 1000;
+
+    fn noteReload(d: *Desktop, now: i64) void {
+        if (d.reapply_due_ms == null) d.reapply_first_ms = now;
+        d.reapply_due_ms = @min(now + reload_settle_ms, d.reapply_first_ms + reload_settle_max_ms);
+    }
+
+    fn reapplyIfDue(d: *Desktop, now: i64) void {
+        const due = d.reapply_due_ms orelse return;
+        if (now < due) return;
+        d.reapply_due_ms = null;
+        d.reapplyRemoteMode();
+        // cursor:invert may have changed.
+        if (d.client != null) d.refreshCursorLook();
     }
 
     fn reapplyRemoteMode(d: *Desktop) void {
@@ -1214,6 +1241,7 @@ pub const Desktop = struct {
     const contested_check_ms = 200;
 
     pub fn tick(d: *Desktop) Tick {
+        d.reapplyIfDue(nowMs());
         d.fitWindows();
         d.refenceIfLost();
         d.keepAwake();
@@ -3135,6 +3163,54 @@ test "a resize fits the floating windows once settled, not during a desk look, t
     d.entered = false;
     d.fitWindows();
     try std.testing.expect(d.fit_windows.due(std.math.maxInt(i64)) == null);
+}
+
+test "a burst of config reloads re-applies remote mode once, after it settles" {
+    var t: TestDesk = .{};
+    try t.start(1);
+    defer t.stop();
+    const d = t.d;
+    d.noteReload(1000);
+    d.noteReload(1100);
+    try std.testing.expectEqual(@as(?i64, 1250), d.reapply_due_ms);
+    // A steady stream is not postponed past reload_settle_max_ms.
+    var now: i64 = 1200;
+    while (now < 3000) : (now += 100) d.noteReload(now);
+    try std.testing.expectEqual(@as(?i64, 2000), d.reapply_due_ms);
+    d.reapplyIfDue(1999);
+    try std.testing.expect(d.reapply_due_ms != null);
+    d.reapplyIfDue(2000);
+    try std.testing.expect(d.reapply_due_ms == null);
+    // The next burst starts its own window.
+    d.noteReload(5000);
+    try std.testing.expectEqual(@as(?i64, 5150), d.reapply_due_ms);
+}
+
+test "Hyprland events split across reads are each handled once" {
+    var t: TestDesk = .{};
+    try t.start(1);
+    defer t.stop();
+    const d = t.d;
+    var sv: [2]c_int = undefined;
+    try std.testing.expectEqual(0, c.socketpair(c.AF_UNIX, c.SOCK_STREAM, 0, &sv));
+    defer _ = c.close(sv[1]);
+    const old = d.events_fd;
+    d.events_fd = sv[0];
+    defer {
+        if (d.events_fd >= 0) _ = c.close(d.events_fd);
+        d.events_fd = old;
+    }
+    const bells = d.bells;
+    const a = "bell>>a\nworkspace>>2\nbell>>b\nbe";
+    try std.testing.expectEqual(@as(isize, a.len), c.write(sv[1], a, a.len));
+    d.readEvents();
+    try std.testing.expectEqual(bells + 2, d.bells);
+    try std.testing.expectEqualStrings("be", d.events_buf[0..d.events_len]);
+    const b = "ll>>c\n";
+    try std.testing.expectEqual(@as(isize, b.len), c.write(sv[1], b, b.len));
+    d.readEvents();
+    try std.testing.expectEqual(bells + 3, d.bells);
+    try std.testing.expectEqual(0, d.events_len);
 }
 
 test "a desktop handed over has its captures stopped first" {
