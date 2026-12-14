@@ -176,6 +176,7 @@ pub fn parseCredentials(gpa: Allocator, buf: []const u8) Error!Credentials {
     if (ct_el.tag != der.tag.integer) return error.MalformedTsRequest;
     const cred_type = try der.decodeInteger(ct_el.content);
     const creds_el = try r.explicit(der.tag.context(1));
+    try r.finish();
     if (creds_el.tag != der.tag.octet_string) return error.MalformedTsRequest;
 
     if (cred_type != 1) return error.UnsupportedCredType; // 2 smartcard, 6 remote guard
@@ -188,6 +189,7 @@ pub fn parseCredentials(gpa: Allocator, buf: []const u8) Error!Credentials {
     const domain = try f.explicit(der.tag.context(0));
     const user = try f.explicit(der.tag.context(1));
     const password = try f.explicit(der.tag.context(2));
+    try f.finish();
     if (domain.tag != der.tag.octet_string or user.tag != der.tag.octet_string or password.tag != der.tag.octet_string)
         return error.MalformedTsRequest;
 
@@ -860,6 +862,12 @@ test "CredSSP rejects malformed TSRequest" {
     const r2 = srv.step(&hex("30 03 a0 01"));
     try testing.expect(r2 == .fail);
     if (r2.fail.send) |m| gpa.free(m);
+}
+
+test "CredSSP rejects extra fields inside either credentials sequence" {
+    const fields = "a0 02 04 00 a1 04 04 02 41 00 a2 04 04 02 42 00";
+    try testing.expectError(error.TrailingData, parseCredentials(testing.allocator, &hex("30 1d a0 03 02 01 01 a1 14 04 12 30 10 " ++ fields ++ " 05 00")));
+    try testing.expectError(error.TrailingData, parseCredentials(testing.allocator, &hex("30 1d a0 03 02 01 01 a1 16 04 14 30 12 " ++ fields ++ " 05 00")));
 }
 
 test "CredSSP rejects smartcard credType" {
