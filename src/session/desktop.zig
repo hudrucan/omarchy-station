@@ -1305,6 +1305,8 @@ pub const Desktop = struct {
         d.fit_windows.ran(now);
     }
 
+    const keep_awake_timeout_ms = 100;
+
     /// Lockers blank every output and Hyprland renders nothing on a blanked one, so RDP outputs are re-enabled.
     fn keepAwake(d: *Desktop) void {
         if (!d.entered) return;
@@ -1313,7 +1315,11 @@ pub const Desktop = struct {
         d.next_dpms_check_ms = now + 1000;
         var arena = std.heap.ArenaAllocator.init(d.gpa);
         defer arena.deinit();
-        const ms = hypr.monitors(&d.ipc, arena.allocator()) catch return;
+        // Once a second on the connection's thread: a busy Hyprland (reloading) is asked again next
+        // second rather than waited for up to the full IPC timeout.
+        var fast = d.ipc;
+        fast.timeout_ms = keep_awake_timeout_ms;
+        const ms = hypr.monitors(&fast, arena.allocator()) catch return;
         for (ms) |m| {
             if (!d.ownsOutput(m.name) or m.dpms) continue;
             log.info("{s} was blanked; turning it back on", .{m.name});
