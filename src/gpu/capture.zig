@@ -454,12 +454,12 @@ fn nowNs() u64 {
     return @as(u64, @intCast(ts.sec)) * std.time.ns_per_s + @as(u64, @intCast(ts.nsec));
 }
 
-/// A frame still holding what the allocator wrote (gbm.unfilled): the compositor never filled the
-/// buffer. Without that mark, all zeros (Hyprland writes 0xff into X; a black screen of another
-/// compositor would pass for empty then).
+/// A frame still holding what the allocator wrote (gbm.unfilled in its first gbm.mark_rows rows):
+/// the compositor never filled the buffer. Without that mark, all zeros (Hyprland writes 0xff into
+/// X; a black screen of another compositor would pass for empty then).
 fn unwrittenPixels(marked: bool, px: []const u8, stride: usize, w: u32, h: u32) bool {
     if (!marked) return allZero(px);
-    for (0..h) |y| {
+    for (0..@min(h, gbm.mark_rows)) |y| {
         const row = std.mem.bytesAsSlice(u32, @as([]align(1) const u8, px[y * stride ..][0 .. @as(usize, w) * 4]));
         for (row, 0..) |v, x| if (v & 0xFFFFFF != gbm.unfilled(@intCast(x), @intCast(y))) return false;
     }

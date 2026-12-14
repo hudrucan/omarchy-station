@@ -142,13 +142,24 @@ pub fn unfilled(x: u32, y: u32) u32 {
     return ((x *% 0x9E3779B1) ^ (y *% 0x85EBCA6B)) >> 8;
 }
 
-/// Fills a new 32-bit single-plane `bo` with the `unfilled` pattern; false if it cannot.
+/// Rows of a new buffer that get the `unfilled` pattern: a rendered frame never repeats them, and
+/// filling only these spares the CPU the whole buffer's pages on every allocation (a resize
+/// allocates three; filling 2560x1377 ones took most of 150 ms on the connection's thread).
+pub const mark_rows = 2;
+
+/// Fills the first `mark_rows` rows of a new 32-bit single-plane `bo` with the `unfilled`
+/// pattern; false if it cannot.
 fn mark(bo: *const dmabuf.Bo) bool {
     if (bo.nplanes != 1 or (bo.format != dmabuf.format_xrgb8888 and bo.format != dmabuf.format_argb8888)) return false;
-    const m = mapWrite(bo) orelse return false;
-    defer unmap(bo, m.token);
-    for (0..bo.height) |y| {
-        const row = std.mem.bytesAsSlice(u32, @as([]align(1) u8, m.data[y * m.stride ..][0 .. @as(usize, bo.width) * 4]));
+    const h: *c.struct_gbm_bo = @ptrCast(@alignCast(bo.handle orelse return false));
+    const rows = @min(bo.height, mark_rows);
+    var stride: u32 = 0;
+    var token: ?*anyopaque = null;
+    const p = c.gbm_bo_map(h, 0, 0, bo.width, rows, c.GBM_BO_TRANSFER_WRITE, &stride, &token) orelse return false;
+    defer c.gbm_bo_unmap(h, token);
+    const base: [*]u8 = @ptrCast(p);
+    for (0..rows) |y| {
+        const row = std.mem.bytesAsSlice(u32, @as([]align(1) u8, base[y * stride ..][0 .. @as(usize, bo.width) * 4]));
         for (row, 0..) |*px, x| px.* = unfilled(@intCast(x), @intCast(y));
     }
     return true;
