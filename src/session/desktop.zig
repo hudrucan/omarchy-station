@@ -1591,7 +1591,14 @@ pub const Desktop = struct {
         /// Answers in a row with the session locked but no lock screen lock.
         orphaned: u32 = 0,
         relocked: bool = false,
+        /// When the password was last typed.
+        typed_ms: i64 = 0,
     };
+
+    /// Typed password to unlocked: about 3.4 s on Omarchy's lock screen (PAM), so 3 s retyped every time.
+    const unlock_check_ms = 6000;
+    /// A lock screen still checking the password is waited for up to this long after typing.
+    const unlock_check_max_ms = 15_000;
 
     pub const locker_status_timeout_ms = 1000;
     /// A lock screen without status gets this long to settle.
@@ -1697,7 +1704,8 @@ pub const Desktop = struct {
                 if (d.client) |cl| try cl.flush();
                 u.attempt += 1;
                 u.state = .check;
-                u.deadline_ms = now + 3000;
+                u.typed_ms = now;
+                u.deadline_ms = now + unlock_check_ms;
                 u.asked_ms = now + 100;
                 log.debug("unlock step: check (attempt {d})", .{u.attempt});
             },
@@ -1711,6 +1719,16 @@ pub const Desktop = struct {
                     u.asked_ms = now + 100;
                     return;
                 }
+                // Typing again while the lock screen still checks costs a faillock attempt.
+                if (u.locker_answers and now < u.typed_ms + unlock_check_max_ms) switch (d.pollLocker(now)) {
+                    .pending => return,
+                    .status => |st| if (st.authenticating) {
+                        u.deadline_ms = now + 500;
+                        u.asked_ms = now + 100;
+                        return;
+                    },
+                    .busy, .silent => {},
+                };
                 log.warn("session still locked after typing the password (attempt {d})", .{u.attempt});
                 if (u.attempt >= 2) {
                     log.warn("the lock screen did not take the password; the user can unlock it", .{});
