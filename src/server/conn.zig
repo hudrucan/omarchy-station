@@ -977,6 +977,13 @@ pub const Conn = struct {
         try self.t.startNonBlocking();
         self.encode_input_enabled = true;
         defer self.encode_input_enabled = false;
+        // GPU change detection waits on its fence too: read input meanwhile, as during encodes.
+        if (self.desktop) |dk| if (dk.gpu_shared) |sh| {
+            sh.wait_hook = .{ .ctx = self, .func = pumpEncodeInput };
+        };
+        defer if (self.desktop) |dk| if (dk.gpu_shared) |sh| {
+            sh.wait_hook = null;
+        };
         flow.start(self);
         self.pacing.logged_ms = nowMs();
         var pass_start = nowNs();

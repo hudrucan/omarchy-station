@@ -32,6 +32,8 @@ pub const Shared = struct {
     dev_tried: bool = false,
     /// Why there is no device (fallback messages).
     dev_why: vk.Why = .{},
+    /// Run while a diff waits for the GPU (the connection reads input meanwhile).
+    wait_hook: ?vk.WaitHook = null,
 
     pub fn create(gpa: std.mem.Allocator) !*Shared {
         const s = try gpa.create(Shared);
@@ -374,6 +376,7 @@ pub const Output = struct {
         const t1 = nowNs();
         // Skipping needs the shadow imported (else every tile goes through staging anyway).
         const skip: tilediff.Skip = if (target != .shadow) .none else try o.skipFor(hint, enc);
+        td.wait_hook = o.shared.wait_hook;
         const res = td.runDmabuf(bo, f.ring, full, target, skip) catch |e| {
             if (e == error.Busy and o.busy_frames < max_busy_frames) {
                 // The compositor is slow to render into it (nothing was submitted): the next frame.

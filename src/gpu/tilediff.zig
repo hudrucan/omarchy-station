@@ -136,6 +136,8 @@ pub const TileDiff = struct {
     /// CPU time in runDmabuf before the submit (import lookup, fence export, recording).
     cpu_prep_ns: u64 = 0,
     prep_start: u64 = 0,
+    /// Called while the pass's fence is waited for (vk.waitFenceHooked).
+    wait_hook: ?vk.WaitHook = null,
 
     pub const max_slots = 6;
 
@@ -459,7 +461,7 @@ pub const TileDiff = struct {
         if (td.prep_start != 0) td.cpu_prep_ns += t_submit - td.prep_start;
         td.prep_start = 0;
         try vk.check(c.vkQueueSubmit(d.queue, 1, &si, td.fence), "vkQueueSubmit");
-        try vk.waitFence(d, td.fence);
+        try vk.waitFenceHooked(d, td.fence, td.wait_hook);
         td.cpu_fence_ns += nowNs() - t_submit;
         if (td.queries != null) {
             var ts: [3]u64 = undefined;
@@ -611,6 +613,42 @@ test "GPU tile diff: boxes and copied tiles equal the CPU reference" {
         try std.testing.expect(res.full);
         try std.testing.expectEqualSlices(u8, td.hostPixels(s), res.pixels);
     }
+}
+
+test "GPU tile diff with a wait hook gives the same result" {
+    const gpa = std.testing.allocator;
+    var dev = try testDevice();
+    defer dev.deinit();
+    const Count = struct {
+        n: usize = 0,
+        fn call(ctx: *anyopaque) void {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            self.n += 1;
+        }
+    };
+    var count: Count = .{};
+    var prng = std.Random.DefaultPrng.init(0x400c);
+    const rand = prng.random();
+    const w = 3840;
+    const h = 2160;
+    const td = try TileDiff.create(gpa, &dev);
+    defer td.destroy(gpa);
+    td.wait_hook = .{ .ctx = &count, .func = Count.call };
+    const slots = [2]usize{ try td.addHostSlot(w, h), try td.addHostSlot(w, h) };
+    const prev = try gpa.alloc(u8, @as(usize, w) * h * 4);
+    defer gpa.free(prev);
+    rand.bytes(prev);
+    @memcpy(td.hostPixels(slots[0]), prev);
+    _ = try td.runHost(slots[0], false, .staging);
+    for (0..4) |k| {
+        const cur = td.hostPixels(slots[(k + 1) % 2]);
+        @memcpy(cur, prev);
+        mutate(rand, cur, w, h);
+        const res = try td.runHost(slots[(k + 1) % 2], false, .staging);
+        try expectRun(td, res, cur, prev, w, h);
+        @memcpy(prev, cur);
+    }
+    // Whether the hook ran depends on the GPU's speed (11 calls on an HD 630); the results may not.
 }
 
 test "GPU tile diff: two detectors of different sizes interleaved" {

@@ -129,7 +129,23 @@ pub fn bufferBarrier(buffer: c.VkBuffer, from: u32, to: u32, src: c.VkAccessFlag
 /// surface) must not be reset, reused or freed. A hung GPU is reset by the kernel and the wait
 /// ends with the device lost.
 pub fn waitFence(d: *const Device, fence: c.VkFence) Error!void {
-    var r = c.vkWaitForFences(d.dev, 1, &fence, c.VK_TRUE, 2 * std.time.ns_per_s);
+    return waitFenceHooked(d, fence, null);
+}
+
+/// Called while a wait goes on (the connection reads input meanwhile).
+pub const WaitHook = struct { ctx: *anyopaque, func: *const fn (*anyopaque) void };
+
+/// waitFence, calling `hook` every millisecond while the GPU works.
+pub fn waitFenceHooked(d: *const Device, fence: c.VkFence, hook: ?WaitHook) Error!void {
+    var r: c.VkResult = c.VK_TIMEOUT;
+    if (hook) |h| {
+        const deadline = monoNs() + 2 * std.time.ns_per_s;
+        while (true) {
+            r = c.vkWaitForFences(d.dev, 1, &fence, c.VK_TRUE, std.time.ns_per_ms);
+            if (r != c.VK_TIMEOUT or monoNs() >= deadline) break;
+            h.func(h.ctx);
+        }
+    } else r = c.vkWaitForFences(d.dev, 1, &fence, c.VK_TRUE, 2 * std.time.ns_per_s);
     if (r == c.VK_TIMEOUT) {
         log.warn("a GPU pass has not finished in 2 s; waiting for it", .{});
         r = c.vkWaitForFences(d.dev, 1, &fence, c.VK_TRUE, std.math.maxInt(u64));
@@ -593,4 +609,10 @@ test "no device for a DRM node without a Vulkan driver says why" {
     // Either no Vulkan at all here, or no driver for that node.
     try std.testing.expect(std.mem.startsWith(u8, t, "no Vulkan"));
     if (std.mem.indexOf(u8, t, "DRM device") != null) try std.testing.expect(std.mem.indexOf(u8, t, "226:250") != null);
+}
+
+fn monoNs() u64 {
+    var ts: c.struct_timespec = undefined;
+    _ = c.clock_gettime(c.CLOCK_MONOTONIC, &ts);
+    return @as(u64, @intCast(ts.tv_sec)) * std.time.ns_per_s + @as(u64, @intCast(ts.tv_nsec));
 }
