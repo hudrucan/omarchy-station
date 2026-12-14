@@ -126,6 +126,17 @@ File transfers require a client that supports clipboard file streaming. Copied
 image content and copied image files use different clipboard formats. Windows
 App on macOS is used for manual testing; available formats depend on the client.
 
+### Keep your workspace numbers
+
+Omarchy assigns each monitor a block of ten workspaces. During an RDP session,
+each remote output borrows the block of the desk monitor it replaces. **Super + 3**
+still opens the same workspace. Omarchy Station returns the blocks when the
+desktop moves back to the desk.
+
+Omarchy 4.6.1 stores these assignments in `~/.local/state/omarchy/monitors/workspaces`.
+Station also checks the older `omarchy/monitor-workspaces` path under the same
+state directory. If you set `XDG_STATE_HOME`, it replaces `~/.local/state`.
+
 ### Make a smaller screen usable
 
 Client size, scale and monitor layout are negotiated on connection. After a
@@ -133,8 +144,9 @@ display change, floating windows on remote outputs are brought into the work
 area and shrunk where they exceed it, including windows on inactive workspaces.
 
 Apps with a larger minimum size keep their top-left corner reachable. Tiled and
-fullscreen windows follow Hyprland's layout. Growing the display does not
-restore earlier window sizes.
+fullscreen windows follow Hyprland's layout. When the display grows again,
+Station restores windows it shrank as far as the available space allows.
+Windows you moved or resized in the meantime keep your changes.
 
 On macOS/iOS clients, **Option/Alt + left drag** moves a window and
 **Option/Alt + right drag** resizes it. Hyprland's Super + drag bindings remain
@@ -158,12 +170,18 @@ are negotiated per connection.
 
 | Option | What it controls |
 | --- | --- |
+| `--no-headless-lock` | Skip the default startup lock when no physical monitor is lit. |
+| `--lock-at-start` | Lock the desktop before listening even when a monitor is lit, including a dummy display. |
 | `--frame-interval 16` | Target 16 ms between frames; default is 31 ms. Actual rate depends on encoding, client and connection. |
 | `--no-gpu-capture` | Use shared-memory capture and CPU change detection for troubleshooting. |
 | `--h264-encoder auto\|vaapi\|software` | Select automatic, VA-API hardware or OpenH264 software encoding. |
 | `--alt-drag auto\|on\|off` | Control Option/Alt mouse bindings; automatic for macOS/iOS clients. |
 
-These are server flags. To use them in a packaged service, run
+The startup lock applies to an existing desktop. With `--login`, the listener
+can start before the desktop exists, so both startup lock flags are ignored.
+Neither flag changes locking on disconnect.
+
+To use server flags in a packaged service, run
 `systemctl --user edit omastation` or `systemctl --user edit omastation-login`.
 Clear the inherited `ExecStart` before adding a replacement; keep the appropriate
 `--desktop` or `--login` mode and any existing custom flags. Restarting the
@@ -178,12 +196,12 @@ blocks directly into the encoder's NV12 surfaces; other updates read back the
 pixels they need. VA-API supports AVC420/AVC444, while OpenH264 software encoding
 supports AVC420. The client must negotiate the corresponding codec.
 
-When Wayland cursor capture returns empty images, the native plugin can supply
-the actual cursor bitmap from CPU memory. Snapshots are bounded to 256×256
-pixels and unchanged images are cached. GPU-only cursor surfaces fall back to
-painting the pointer into desktop frames, with a transparent client pointer to
-avoid double cursors. The plugin also guards capture requests against removed
-outputs.
+The Hyprland plugin draws theme and application cursors into Wayland cursor
+capture images so the RDP client can draw the pointer locally. If capture
+returns an empty image, Station asks the plugin for a CPU bitmap over IPC.
+These snapshots are limited to 256×256 pixels and unchanged images are cached.
+If neither path provides an image, Station paints the pointer into desktop
+frames and sends a transparent client pointer to avoid a double cursor.
 
 </details>
 
@@ -234,7 +252,9 @@ make check
 `make build` builds the server. `make check` also compiles the plugin for the
 installed Hyprland, checks Zig formatting and shell syntax, and runs Zig unit
 tests and desktop-start integration tests without changing live services.
-Use `make test-cursor` for the isolated compositor cursor test.
+Use `zig build test-nested` for floating-window recovery and `make test-cursor`
+for the isolated cursor test. To inspect Wayland cursor images directly, run
+`zig build cursorprobe -- --output NAME` against a nested compositor.
 
 See [building and packaging](docs/build.md) for dependencies, cache locations and
 commands. `make package` includes current source changes without requiring a

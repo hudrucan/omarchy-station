@@ -7,7 +7,12 @@ opens a PAM session on VT 8; the launcher activates that session before UWSM
 starts Hyprland so it can acquire the GPU. Logout ends the desktop while the
 listener keeps running. Disconnect keeps the desktop and locks it as usual.
 
-This mode serves one Unix user per listener. It needs an accessible home and
+In desktop mode, Station locks the session before listening if no physical
+monitor is lit. Use `--no-headless-lock` to skip that lock or `--lock-at-start`
+to lock even with a lit monitor. The `--login` listener skips both options
+because it can start before the desktop.
+
+Login mode serves one Unix user per listener. It needs an accessible home and
 credential store before login, UWSM, polkit, and a free VT 8. Multiple live
 Hyprland instances are refused. NLA and PAM are mandatory. Disk/home encryption
 must already be unlocked. Startup is limited to 40 seconds. Physical display

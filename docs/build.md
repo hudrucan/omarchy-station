@@ -39,7 +39,8 @@ VA-API drivers for your GPU to use hardware acceleration.
 | `make check` | Build server/plugin, check formatting and shell syntax, run Zig and Python tests |
 | `make bench` | Run the short CPU benchmark; set `BENCH_ARGS` for a longer run |
 | `make test-capture` | Run the upstream DMA-BUF capture benchmark on an isolated `BASE` output |
-| `make test-window-fit` | Exercise floating-window recovery in a temporary nested compositor |
+| `zig build test-nested` or `make test-window-fit` | Exercise floating-window recovery in a temporary nested compositor |
+| `zig build cursorprobe -- --output NAME` | Inspect cursor images on the named Wayland output |
 | `make test-cursor` | Check theme/app cursor snapshots and visibility on an isolated compositor |
 | `make package` | Snapshot the working tree and build an Arch package |
 | `make install` | Build the package and install it through makepkg/pacman |
@@ -74,18 +75,33 @@ Set its `WAYLAND_DISPLAY` and `XDG_RUNTIME_DIR`; the command
 uses the same external build directory as `make build`. It is separate from
 `make check` and must not be pointed at a personal desktop.
 
-`make test-window-fit` starts a separate Hyprland compositor with synthetic
-Quickshell windows and cleans it up afterwards. It checks a 2K-to-portrait resize,
-an inactive workspace, application minimum sizes, and preservation of windows
-that already fit or belong to another monitor. It also checks that growing the
-display does not enlarge windows. It needs Hyprland, Quickshell and one running
-Hyprland instance for the nested renderer; it does not resize the live desktop.
+Run `zig build test-nested` from a Wayland session with Hyprland and Quickshell
+installed. The test skips if `WAYLAND_DISPLAY` or `XDG_RUNTIME_DIR` is missing.
+`make test-window-fit` runs the same step with the Makefile's Zig and cache settings.
+The nested desktop shrinks to portrait, then grows to a larger display at
+fractional scale. The test checks inactive workspaces, application minimum
+sizes, restoration of windows Station shrank, and a window spanning two RDP
+outputs. Windows moved by the user or on the physical desktop stay in place.
 
 `make test-cursor` builds the plugin and loads it only into a temporary nested
 Hyprland. It verifies actual theme and Wayland application cursor pixels, shape
 changes, cached snapshots, hiding and recovery without a compositor patch. It
 has the same Hyprland/Quickshell requirements and does not reload the live plugin.
 
+
+To inspect the plugin's cursor capture before IPC fallback, point
+`WAYLAND_DISPLAY` and `XDG_RUNTIME_DIR` at a nested compositor with the plugin
+loaded. Replace `NAME` with its output name and move the pointer between apps
+while the probe runs.
+
+```sh
+zig build cursorprobe -- --output NAME --seconds 15
+```
+
+Look for a `shape` image when the cursor changes. The probe prints the size,
+hotspot and pixel hash. Add `--dump DIR` to save PAM images. If capture is
+empty, the RDP session can still obtain CPU snapshots through
+`omastation-cursor-image`. The probe only observes Wayland capture.
 
 For fewer parallel jobs or another build location:
 
