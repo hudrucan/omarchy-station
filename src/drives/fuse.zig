@@ -290,7 +290,7 @@ pub const Kernel = struct {
         }
     }
 
-    fn spawn(argv: []const ?[*:0]const u8, envp: []const ?[*:0]const u8) !c.pid_t {
+    fn spawn(comm: ?c_int, argv: []const ?[*:0]const u8, envp: []const ?[*:0]const u8) !c.pid_t {
         // No signal blocked in the child: exec keeps the mask and threads block SIGUSR1.
         var attr: c.posix_spawnattr_t = undefined;
         if (c.posix_spawnattr_init(&attr) != 0) return error.SpawnFailed;
@@ -299,10 +299,17 @@ pub const Kernel = struct {
         _ = c.sigemptyset(&no_signals);
         if (c.posix_spawnattr_setflags(&attr, c.POSIX_SPAWN_SETSIGMASK) != 0 or
             c.posix_spawnattr_setsigmask(&attr, &no_signals) != 0) return error.SpawnFailed;
+        var actions: c.posix_spawn_file_actions_t = undefined;
+        if (c.posix_spawn_file_actions_init(&actions) != 0) return error.SpawnFailed;
+        defer _ = c.posix_spawn_file_actions_destroy(&actions);
+        // dup2 clears CLOEXEC only in the child, including when comm is already 3.
+        if (comm) |fd| {
+            if (c.posix_spawn_file_actions_adddup2(&actions, fd, 3) != 0) return error.SpawnFailed;
+        }
         var pid: c.pid_t = 0;
-        const rc = c.posix_spawn(&pid, fusermount, null, &attr, @ptrCast(@constCast(argv.ptr)), @ptrCast(@constCast(envp.ptr)));
+        const rc = c.posix_spawn(&pid, fusermount, &actions, &attr, @ptrCast(@constCast(argv.ptr)), @ptrCast(@constCast(envp.ptr)));
         if (rc == 0) return pid;
-        if (c.posix_spawnp(&pid, "fusermount3", null, &attr, @ptrCast(@constCast(argv.ptr)), @ptrCast(@constCast(envp.ptr))) == 0) return pid;
+        if (c.posix_spawnp(&pid, "fusermount3", &actions, &attr, @ptrCast(@constCast(argv.ptr)), @ptrCast(@constCast(envp.ptr))) == 0) return pid;
         return error.SpawnFailed;
     }
 
@@ -322,21 +329,14 @@ pub const Kernel = struct {
         _ = c.mkdir(m.path.ptr, 0o700);
         var sv: [2]c_int = undefined;
         if (c.socketpair(c.AF_UNIX, c.SOCK_STREAM | c.SOCK_CLOEXEC, 0, &sv) != 0) return error.SocketFailed;
-        // The child's end must survive exec.
-        if (c.fcntl(sv[1], c.F_SETFD, @as(c_int, 0)) != 0) {
-            _ = c.close(sv[0]);
-            _ = c.close(sv[1]);
-            return error.SocketFailed;
-        }
         defer _ = c.close(sv[1]);
         errdefer _ = c.close(sv[0]);
-        var env_buf: [32]u8 = undefined;
-        const env = try std.fmt.bufPrintSentinel(&env_buf, "_FUSE_COMMFD={d}", .{sv[1]}, 0);
+        const env = "_FUSE_COMMFD=3";
         const opts = try k.gpa.dupeSentinel(u8, mountOptions(m.read_only), 0);
         defer k.gpa.free(opts);
         const argv = [_:null]?[*:0]const u8{ "fusermount3", "-o", opts.ptr, "--", m.path.ptr };
-        const envp = [_:null]?[*:0]const u8{env.ptr};
-        const pid = try spawn(&argv, &envp);
+        const envp = [_:null]?[*:0]const u8{env};
+        const pid = try spawn(sv[1], &argv, &envp);
         m.pid = pid;
         m.comm = sv[0];
         m.pidfd = c.pidfd_open(pid, 0);
@@ -348,7 +348,7 @@ pub const Kernel = struct {
     fn spawnUnmount(path: [:0]const u8) ?c.pid_t {
         const argv = [_:null]?[*:0]const u8{ "fusermount3", "-u", "-z", "-q", "--", path.ptr };
         const envp = [_:null]?[*:0]const u8{};
-        return spawn(&argv, &envp) catch |e| {
+        return spawn(null, &argv, &envp) catch |e| {
             log.warn("{s}: cannot run {s} -u: {t}", .{ path, fusermount, e });
             return null;
         };
