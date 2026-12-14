@@ -2063,6 +2063,7 @@ pub const Desktop = struct {
             if (d.cursor_plugin_active and cursor_mod.emptyCapture(captured)) continue;
             if (try d.cursor.onImage(captured, shownOf(info), nowMs())) d.captures_stale = true;
             if (d.cursor.shape_serial != serial and !d.cursor.hidden and !d.cursor.fallback) {
+                if (!d.cursor_native_works and d.cursor_plugin_active) log.info("native cursor capture has taken over from plugin snapshots", .{});
                 d.cursor_native_works = true;
                 d.cursor_plugin_active = false;
             }
@@ -2106,7 +2107,7 @@ pub const Desktop = struct {
             },
             .same => {},
             .image => |im| {
-                if (!d.cursor_plugin_active) log.info("using the plugin's CPU cursor snapshots: no patched compositor needed", .{});
+                if (!d.cursor_plugin_active) log.info("using plugin snapshots until native cursor capture delivers an image", .{});
                 d.cursor_plugin_active = true;
                 if (try d.cursor.onSnapshot(.{
                     .width = im.width,
