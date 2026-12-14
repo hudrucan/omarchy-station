@@ -153,6 +153,24 @@ On macOS/iOS clients, **Option/Alt + left drag** moves a window and
 available. Browser tabs use the Linux app's shortcuts: Ctrl + W closes a tab;
 Station does not remap Super + W.
 
+### Play games with held keys
+
+By default the client repeats a held key, so typing and Backspace repeat
+exactly as fast and as often as on the client. Games, including cloud gaming in
+a browser, take each repeat as letting go of the key, so holding WASD stutters.
+
+Game mode keeps a held key down until you release it. Switch between typing and
+game mode with a Hyprland binding; an Omarchy notification shows the new mode,
+and the mode stays across reconnects:
+
+```lua
+-- ~/.config/hypr/bindings.lua
+o.bind("SUPER + CTRL + G", "Toggle RDP game key mode", hl.dsp.event("omastation:key-repeat"))
+```
+
+`omastation:key-repeat:game` and `omastation:key-repeat:client` set one mode
+instead of switching. `--key-repeat game` starts every session in game mode.
+
 ### Disconnect and come back
 
 Closing the RDP connection locks the desktop without logging you out. Your apps
