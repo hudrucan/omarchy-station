@@ -16,8 +16,12 @@ BENCH_ARGS ?= --size 640x360 --reps 1 --only kernels,lossless
 
 export ZIG_GLOBAL_CACHE_DIR ZIG_LOCAL_CACHE_DIR
 
+ZIG_CPU ?=
 ZIG_BUILD_FLAGS = --cache-dir "$(ZIG_LOCAL_CACHE_DIR)" \
 	--prefix "$(BUILD_DIR)/out" -Doptimize=$(OPTIMIZE) -j$(JOBS)
+ifneq ($(strip $(ZIG_CPU)),)
+ZIG_BUILD_FLAGS += -Dcpu=$(ZIG_CPU)
+endif
 PACKAGE_ENV = BUILDDIR="$(BUILDDIR)" SRCDEST="$(SRCDEST)" \
 	PKGDEST="$(PKGDEST)" LOGDEST="$(LOGDEST)"
 
