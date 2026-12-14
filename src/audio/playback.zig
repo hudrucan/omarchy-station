@@ -32,6 +32,7 @@ pub const PcmQueue = struct {
     ring: ring_mod.Ring,
     /// Capture time (ms) of frame `pos` of each write still held.
     marks: std.ArrayList(Mark) = .empty,
+    mark_head: usize = 0,
     /// Frames dropped because the queue was full.
     dropped: u64 = 0,
 
@@ -90,9 +91,11 @@ pub const PcmQueue = struct {
 
     /// Keeps the mark the oldest held frame counts from.
     fn pruneMarks(self: *PcmQueue) void {
-        var keep: usize = 0;
+        var keep = self.mark_head;
         while (keep + 1 < self.marks.items.len and self.marks.items[keep + 1].pos <= self.ring.rpos) keep += 1;
-        if (keep == 0) return;
+        self.mark_head = keep;
+        if (keep < self.marks.items.len - keep) return;
+        self.mark_head = 0;
         const rest = self.marks.items.len - keep;
         std.mem.copyForwards(Mark, self.marks.items[0..rest], self.marks.items[keep..]);
         self.marks.shrinkRetainingCapacity(rest);
@@ -102,7 +105,7 @@ pub const PcmQueue = struct {
     pub fn headTime(self: *const PcmQueue) u64 {
         const rpos = self.ring.rpos;
         var ts: u64 = 0;
-        for (self.marks.items) |m| {
+        for (self.marks.items[self.mark_head..]) |m| {
             if (m.pos > rpos) break;
             ts = m.ts_ms + (rpos - m.pos) * 1000 / engine_rate;
         }
@@ -120,6 +123,7 @@ pub const PcmQueue = struct {
     pub fn clear(self: *PcmQueue) void {
         self.ring.clear();
         self.marks.clearRetainingCapacity();
+        self.mark_head = 0;
     }
 };
 
@@ -575,4 +579,15 @@ test "PcmQueue: drops the oldest past capacity, keeps the capture time of the he
     try std.testing.expectEqual(@as(usize, 3), t.frames);
     try std.testing.expectEqual(@as(u64, 1000 + 2 * 1000 / engine_rate), t.ts_ms);
     try std.testing.expectEqual(@as(u64, 2000), q.headTime());
+}
+
+test "PCM timestamps survive partial drains, compaction, overflow and clear" {
+    var q = try PcmQueue.init(std.testing.allocator, 8);
+    defer q.deinit();
+    var frame: [engine_channels]i16 = @splat(0);
+    for (0..10) |i| try q.write(&frame, 100 + i);
+    for (2..9) |i| try std.testing.expectEqual(100 + i, q.take(&frame).ts_ms);
+    q.clear();
+    try q.write(&frame, 900);
+    try std.testing.expectEqual(900, q.take(&frame).ts_ms);
 }
