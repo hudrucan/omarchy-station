@@ -1,7 +1,6 @@
 //! Keyboard state behind the virtual keyboard. Hyprland does not derive modifiers from
 //! zwp_virtual_keyboard_v1 keys, so a private xkb_state computes and sends them. Key repeat
-//! comes from Hyprland's repeat settings (`RepeatMode.server`), or from the client only as on
-//! Windows (`RepeatMode.client`, the uploaded keymap repeating no key).
+//! comes from the client only, as on Windows; the uploaded keymap repeats no key.
 
 const std = @import("std");
 const c = @import("c");
@@ -10,10 +9,38 @@ const log = std.log.scoped(.keyboard);
 
 pub const Error = error{ XkbContext, XkbKeymap, XkbState, OutOfMemory };
 
-/// Who repeats a held key. `server`: applications repeat it from Hyprland's `input:repeat_rate`
-/// and `input:repeat_delay`, and the client's repeats are dropped, so a held key stays down
-/// (games). `client`: every client repeat is a release and a press, as on Windows.
-pub const RepeatMode = enum { server, client };
+/// What a client repeat of a held key does. `client`: a release and a press, so applications
+/// type it as often as the client repeats. `game`: nothing, so the key stays down (movement keys
+/// in games, which take each release as letting go).
+pub const RepeatMode = enum {
+    client,
+    game,
+
+    /// The mode a `custom>>omastation:key-repeat[:MODE]` Hyprland event asks for (no MODE: the
+    /// other one), from `hl.dsp.event("omastation:key-repeat")` in a key binding.
+    pub fn fromEvent(current: RepeatMode, line: []const u8) ?RepeatMode {
+        const prefix = "custom>>" ++ repeat_event;
+        if (!std.mem.startsWith(u8, line, prefix)) return null;
+        const rest = line[prefix.len..];
+        if (rest.len == 0 or std.mem.eql(u8, rest, ":toggle")) return if (current == .client) .game else .client;
+        if (rest[0] != ':') return null;
+        return std.meta.stringToEnum(RepeatMode, rest[1..]);
+    }
+};
+
+pub const repeat_event = "omastation:key-repeat";
+
+test "key repeat mode events" {
+    try std.testing.expectEqual(RepeatMode.game, RepeatMode.client.fromEvent("custom>>omastation:key-repeat").?);
+    try std.testing.expectEqual(RepeatMode.client, RepeatMode.game.fromEvent("custom>>omastation:key-repeat").?);
+    try std.testing.expectEqual(RepeatMode.client, RepeatMode.game.fromEvent("custom>>omastation:key-repeat:toggle").?);
+    try std.testing.expectEqual(RepeatMode.game, RepeatMode.game.fromEvent("custom>>omastation:key-repeat:game").?);
+    try std.testing.expectEqual(RepeatMode.client, RepeatMode.client.fromEvent("custom>>omastation:key-repeat:client").?);
+    try std.testing.expect(RepeatMode.client.fromEvent("custom>>omastation:key-repeat:fast") == null);
+    try std.testing.expect(RepeatMode.client.fromEvent("custom>>omastation:key-repeats") == null);
+    try std.testing.expect(RepeatMode.client.fromEvent("custom>>other") == null);
+    try std.testing.expect(RepeatMode.client.fromEvent("activewindow>>omastation:key-repeat") == null);
+}
 
 /// XKB rule names (RMLVO). Empty means the libxkbcommon default.
 pub const Names = struct {

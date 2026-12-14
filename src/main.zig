@@ -77,9 +77,11 @@ const usage =
     \\  --alt-drag MODE        Option + drag twins of the SUPER mouse bindings for clients
     \\                         that cannot hold Super during a drag (the Windows App on
     \\                         macOS): auto (default: macOS / iOS clients), on, off
-    \\  --key-repeat MODE      Who repeats a held key: server (default: Hyprland's repeat
-    \\                         settings; a held key stays down, as games expect) or client
-    \\                         (each client repeat is a release and a press)
+    \\  --key-repeat MODE      What a client repeat of a held key does at session start:
+    \\                         client (default: a release and a press, typed like the client
+    \\                         repeats) or game (nothing: the key stays down). A Hyprland
+    \\                         binding to hl.dsp.event("omastation:key-repeat") switches
+    \\                         the two; ":client" or ":game" after it sets one
     \\  --heartbeat S          Server Heartbeat PDUs every S seconds to clients that
     \\                         support them (default 1, as Windows; 0: none)
     \\  --frame-interval MS    target interval between frames, 8..200 ms (default 31,
@@ -204,7 +206,7 @@ const Options = struct {
     require_fence: bool = false,
     reconnect_grace_s: u32 = omastation.server.conn.default_reconnect_grace_ms / 1000,
     alt_drag: omastation.session.altdrag.Mode = .auto,
-    key_repeat: omastation.input.keyboard.RepeatMode = .server,
+    key_repeat: omastation.input.keyboard.RepeatMode = .client,
     hyprland_plugin: ?[:0]const u8 = omastation.session.plugin.default_path,
     capture_backend: omastation.wl.capture.Backend = .ext,
     gpu_capture: bool = true,
@@ -971,7 +973,7 @@ test "every option the usage text shows with a value consumes it" {
         .{ "--helper-socket", "/h" },
         .{ "--reconnect-grace", "5" },
         .{ "--alt-drag", "on" },
-        .{ "--key-repeat", "client" },
+        .{ "--key-repeat", "game" },
         .{ "--heartbeat", "5" },
         .{ "--hyprland-plugin", "none" },
         .{ "--frame-interval", "31" },

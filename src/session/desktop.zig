@@ -55,7 +55,7 @@ pub const Options = struct {
     scale_percent: u32 = 100,
     /// TS_UD_CS_CORE.keyboardLayout (Windows KLID); 0 = unknown.
     keyboard_layout: u32 = 0,
-    key_repeat: keyboard.RepeatMode = .server,
+    key_repeat: keyboard.RepeatMode = .client,
     lock_command: []const u8 = "omarchy-system-lock",
     /// Prints the lock screen's status as JSON; exit 127 means another locker, given a fixed settle time.
     locker_status_command: [:0]const u8 = default_locker_status_command,
@@ -178,6 +178,8 @@ pub const Desktop = struct {
     rep_ok: bool = false,
     /// No repeat query before this after a failure (CLOCK_MONOTONIC).
     rep_retry_ms: i64 = 0,
+    /// Starts as `opts.key_repeat`; a Hyprland binding switches it, and it outlasts a reconnect.
+    key_repeat: keyboard.RepeatMode = .client,
     utf16: keyboard.Utf16Decoder = .{},
     vp: ?wl.VirtualPointer = null,
     cursors: [multimon.max_monitors]?*wl.Cursor = @splat(null),
@@ -268,6 +270,7 @@ pub const Desktop = struct {
             .arena = std.heap.ArenaAllocator.init(gpa),
             .ipc = ipc,
             .opts = opts,
+            .key_repeat = opts.key_repeat,
             .fit = fit,
             .plan = plan,
             .layout = layout,
@@ -590,8 +593,8 @@ pub const Desktop = struct {
             });
         };
         d.kstate = try keyboard.State.init(&d.keymap.?);
-        // With client repeat, applications never repeat a key of this keyboard.
-        if (d.opts.key_repeat == .client) d.keymap.?.makeUpload();
+        // Applications never repeat a key of this keyboard: the client does.
+        d.keymap.?.makeUpload();
         d.vk = try wl.VirtualKeyboard.init(d.client.?);
         try d.vk.?.setKeymap(d.keymap.?.uploadText());
         // Clients follow Set Keyboard Indicators: start from the last connection's locks, else Hyprland's Num Lock default.
@@ -609,8 +612,19 @@ pub const Desktop = struct {
         d.repeatRulesOn();
     }
 
+    fn setKeyRepeat(d: *Desktop, mode: keyboard.RepeatMode) void {
+        d.key_repeat = mode;
+        d.rep_key = null;
+        log.info("key repeat: {t}", .{mode});
+        // Omarchy's notification, from Hyprland so it reaches the session's notification daemon.
+        const cmd = switch (mode) {
+            .client => "eval hl.dispatch(hl.dsp.exec_cmd([[omarchy-notification-send -u low -t 2000 --transient -g 󰌌 'Typing mode' 'Held keys repeat']]))",
+            .game => "eval hl.dispatch(hl.dsp.exec_cmd([[omarchy-notification-send -u low -t 2000 --transient -g 󰊗 'Game mode' 'Held keys stay down']]))",
+        };
+        d.ipc.command(d.gpa, cmd) catch |err| log.warn("cannot show the key repeat notification ({t})", .{err});
+    }
+
     fn repeatRulesOn(d: *Desktop) void {
-        if (d.opts.key_repeat == .server) return;
         const now = nowMs();
         if (!d.repeat_rules.due(now)) return;
         if (!d.repeat_rules.ensure(&d.ipc, d.gpa)) d.repeat_rules.failedAt(now);
@@ -1001,6 +1015,7 @@ pub const Desktop = struct {
                 }
                 if (std.mem.startsWith(u8, line, "monitoradded>>")) d.onMonitorAdded(line["monitoradded>>".len..]);
                 if (std.mem.startsWith(u8, line, "bell>>")) d.bells +|= 1;
+                if (d.key_repeat.fromEvent(line)) |mode| d.setKeyRepeat(mode);
                 if (std.mem.startsWith(u8, line, "activelayout>>") and d.repeat_rules.isNewKeyboard(line["activelayout>>".len..])) {
                     // A new virtual keyboard (an input method's) needs the repeat rules.
                     d.repeat_rules.invalidate();
@@ -2354,8 +2369,8 @@ pub const Desktop = struct {
         // A config reload or a desk look may have dropped the repeat rules.
         d.repeatRulesOn();
         if (change.repeat) {
-            // Hyprland and applications repeat the held key themselves.
-            if (d.opts.key_repeat == .server) return;
+            // The key stays down until the client releases it.
+            if (d.key_repeat == .game) return;
             return d.repeatKey(vk, ks, ev.evdev);
         }
         d.rep_key = null;

@@ -74,7 +74,7 @@ pub const DesktopConfig = struct {
     reconnect_grace_ms: u32 = 0,
     /// Option + drag twins of the SUPER mouse bindings.
     alt_drag: altdrag.Mode = .auto,
-    key_repeat: keyboard.RepeatMode = .server,
+    key_repeat: keyboard.RepeatMode = .client,
     binds_state_path: ?[:0]const u8 = null,
     console_state_path: ?[:0]const u8 = null,
     omarchy_blocks_paths: []const [:0]const u8 = &.{},
