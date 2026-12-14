@@ -884,7 +884,7 @@ pub const Encoder = struct {
 
     const max_convert_threads = 4;
 
-    /// avc444.toNv12 in bands of row pairs; the caller runs the first band and any unstarted one.
+    /// avc444.toNv12 in bands of row pairs; each band owns its scratch regardless of the worker.
     fn convertViews(self: *Encoder, version: avc444.Version, pixels: []const u8, stride: usize, views: [2]?avc444.Nv12) Error!void {
         const w = self.opts.width;
         const h = self.opts.height;
@@ -892,21 +892,39 @@ pub const Encoder = struct {
         const pairs = self.geo.codedHeight() / 2;
         const per = avc444.nv12ScratchLen(w);
         const Band = struct {
-            fn run(ver: avc444.Version, px: []const u8, st: usize, bw: u32, bh: u32, v: [2]?avc444.Nv12, scratch: []u8, first: usize, end: usize, err: *?avc444.Error) void {
-                avc444.toNv12Rows(ver, px, st, bw, bh, v[0], v[1], scratch, first, end) catch |e| {
-                    err.* = e;
+            version: avc444.Version,
+            pixels: []const u8,
+            stride: usize,
+            width: u32,
+            height: u32,
+            views: [2]?avc444.Nv12,
+            scratch: []u8,
+            errors: *[max_convert_threads]?avc444.Error,
+            count: usize,
+            rows: usize,
+            per_band: usize,
+
+            fn run(b: @This(), _: usize, i: usize) void {
+                const tmp = b.scratch[i * b.per_band ..][0..b.per_band];
+                avc444.toNv12Rows(b.version, b.pixels, b.stride, b.width, b.height, b.views[0], b.views[1], tmp, b.rows * i / b.count, b.rows * (i + 1) / b.count) catch |e| {
+                    b.errors[i] = e;
                 };
             }
         };
         var errs: [max_convert_threads]?avc444.Error = @splat(null);
-        var threads: [max_convert_threads]?std.Thread = @splat(null);
-        for (1..n) |i| {
-            threads[i] = std.Thread.spawn(.{}, Band.run, .{ version, pixels, stride, w, h, views, self.scratch[i * per ..][0..per], pairs * i / n, pairs * (i + 1) / n, &errs[i] }) catch null;
-        }
-        Band.run(version, pixels, stride, w, h, views, self.scratch[0..per], 0, pairs / n, &errs[0]);
-        for (1..n) |i| {
-            if (threads[i]) |t| t.join() else Band.run(version, pixels, stride, w, h, views, self.scratch[0..per], pairs * i / n, pairs * (i + 1) / n, &errs[i]);
-        }
+        @import("workers.zig").forEach(n, Band{
+            .version = version,
+            .pixels = pixels,
+            .stride = stride,
+            .width = w,
+            .height = h,
+            .views = views,
+            .scratch = self.scratch,
+            .errors = &errs,
+            .count = n,
+            .rows = pairs,
+            .per_band = per,
+        }, Band.run);
         for (errs[0..n]) |e| if (e) |err| return switch (err) {
             error.InvalidDimensions => error.BadInput,
             else => error.Vaapi,
