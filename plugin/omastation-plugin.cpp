@@ -299,17 +299,20 @@ namespace Protected {
     static CFunctionHook* g_render      = nullptr;
     static CFunctionHook* g_storeTempFB = nullptr;
 
-    template <typename... Args>
-    static void hkRender(void* frame, Args... args) {
-        const auto ORIGINAL = rc<void (*)(void*, Args...)>(g_render->m_original);
+    using FFrameMethod = void (*)(void*);
+
+    using FFrameRender = void (*)(void* OMASTATION_CTX_PARAM_TAIL);
+
+    static void hkRender(void* frame OMASTATION_CTX_PARAM_TAIL) {
+        const auto ORIGINAL = rc<FFrameRender>(g_render->m_original);
         if (!exempt(sc<Screenshare::CScreenshareFrame*>(frame)))
-            return ORIGINAL(frame, args...);
+            return ORIGINAL(frame OMASTATION_CTX_ARG_TAIL);
         CLift lift;
-        ORIGINAL(frame, args...);
+        ORIGINAL(frame OMASTATION_CTX_ARG_TAIL);
     }
 
     static void hkStoreTempFB(void* frame) {
-        const auto ORIGINAL = rc<void (*)(void*)>(g_storeTempFB->m_original);
+        const auto ORIGINAL = rc<FFrameMethod>(g_storeTempFB->m_original);
         if (!exempt(sc<Screenshare::CScreenshareFrame*>(frame)))
             return ORIGINAL(frame);
         CLift lift;
@@ -323,8 +326,17 @@ namespace Cursor {
 
     static CFunctionHook* g_warpAbsolute = nullptr;
 
-    template <typename... Args>
-    static void hkWarpAbsolute(void* thisptr, Vector2D abs, SP<IHID> dev, Args... args) {
+#ifdef OMASTATION_HL057
+    using FWarpAbsolute = void (*)(void*, Vector2D, SP<IHID>, WP<Aquamarine::IOutput>);
+#define OMASTATION_WARP_PARAMS Vector2D abs, SP<IHID> dev, WP<Aquamarine::IOutput> output
+#define OMASTATION_WARP_ARGS abs, dev, output
+#else
+    using FWarpAbsolute = void (*)(void*, Vector2D, SP<IHID>);
+#define OMASTATION_WARP_PARAMS Vector2D abs, SP<IHID> dev
+#define OMASTATION_WARP_ARGS abs, dev
+#endif
+
+    static void hkWarpAbsolute(void* thisptr, OMASTATION_WARP_PARAMS) {
         auto* const PM = sc<Pointer::CPointerManager*>(thisptr);
 
         // Outputs entered before this motion.
@@ -337,7 +349,7 @@ namespace Cursor {
             }
         } catch (...) { known = false; }
 
-        rc<void (*)(void*, Vector2D, SP<IHID>, Args...)>(g_warpAbsolute->m_original)(thisptr, abs, dev, args...);
+        rc<FWarpAbsolute>(g_warpAbsolute->m_original)(thisptr, OMASTATION_WARP_ARGS);
 
         // The original moves the cursor before rechecking entered outputs:
         // move it again if it entered one.
@@ -359,18 +371,17 @@ namespace SoftwareCursor {
 
     static CFunctionHook* g_render = nullptr;
 
-    template <typename... RenderContext>
-    static void hkRenderSoftwareCursorsFor(void* thisptr, RenderContext... context, PHLMONITOR monitor, const Time::steady_tp& now, CRegion& damage,
-                                           std::optional<Vector2D> overridePos, bool screencopy, bool forceRender) {
+    using FRender = void (*)(void*, OMASTATION_CTX_PARAM PHLMONITOR, const Time::steady_tp&, CRegion&, std::optional<Vector2D>, bool, bool);
+
+    static void hkRenderSoftwareCursorsFor(void* thisptr, OMASTATION_CTX_PARAM PHLMONITOR monitor, const Time::steady_tp& now, CRegion& damage, std::optional<Vector2D> overridePos, bool screencopy,
+                                           bool forceRender) {
         bool rdp = false;
         try {
             rdp = monitor && monitor->m_name.starts_with("RDP-");
         } catch (...) {}
         // This frame has no cursor: a capture asking for one must render it.
-        if (!rdp || screencopy) {
-            using FRender = void (*)(void*, RenderContext..., PHLMONITOR, const Time::steady_tp&, CRegion&, std::optional<Vector2D>, bool, bool);
-            return rc<FRender>(g_render->m_original)(thisptr, context..., monitor, now, damage, overridePos, screencopy, forceRender || rdp);
-        }
+        if (!rdp || screencopy)
+            return rc<FRender>(g_render->m_original)(thisptr, OMASTATION_CTX_ARG monitor, now, damage, overridePos, screencopy, forceRender || rdp);
         // Not drawn, but the cursor surface still gets its frame event.
         try {
             const auto& IMAGE = sc<Pointer::CPointerManager*>(thisptr)->currentCursorImage();
@@ -402,7 +413,7 @@ namespace GoneMonitor {
         } catch (...) {}
         if (!gone)
             return rc<FInit>(g_init->m_original)(thisptr);
-        Log::logger->log(Log::ERR, "[omastation] a client asked to capture a window whose monitor is gone: capture stopped");
+        OMA_LOG(Log::ERR, "a client asked to capture a window whose monitor is gone: capture stopped");
         SESSION->stop();
     }
 
@@ -441,7 +452,7 @@ namespace GoneOutput {
     }
 
     static void report(std::string_view what) {
-        Log::logger->log(Log::ERR, std::format("[omastation] {} of an output that is gone: failed instead of crashing Hyprland", what));
+        OMA_LOG(Log::ERR, "{} of an output that is gone or disabled: failed instead of crashing Hyprland", what);
     }
 
     using FTransform = wl_output_transform (*)(const void*);
@@ -1040,7 +1051,7 @@ static CFunctionHook* hookOrSkip(const std::string& demangled, const void* desti
     try {
         matches = HyprlandAPI::findFunctionsByName(g_handle, BARE);
     } catch (const std::exception& e) {
-        Log::logger->log(Log::ERR, std::format("[omastation] cannot look up {}: {}; {} is off", demangled, e.what(), feature));
+        OMA_LOG(Log::ERR, "cannot look up {}: {}; {} is off", demangled, e.what(), feature);
         return nullptr;
     }
     for (const auto& m : matches) {
@@ -1051,10 +1062,10 @@ static CFunctionHook* hookOrSkip(const std::string& demangled, const void* desti
             return hook;
         if (hook)
             HyprlandAPI::removeFunctionHook(g_handle, hook);
-        Log::logger->log(Log::ERR, std::format("[omastation] cannot hook {}: {} is off", demangled, feature));
+        OMA_LOG(Log::ERR, "cannot hook {}: {} is off", demangled, feature);
         return nullptr;
     }
-    Log::logger->log(Log::ERR, std::format("[omastation] {} not found: {} is off", demangled, feature));
+    OMA_LOG(Log::ERR, "{} not found: {} is off", demangled, feature);
     return nullptr;
 }
 
@@ -1087,17 +1098,17 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
     CursorInfo::g_newSurface = PROTO::compositor->m_events.newSurface.listen([](SP<CWLSurfaceResource> res) { CursorInfo::watchSurface(res); });
     PROTO::compositor->forEachSurface([](SP<CWLSurfaceResource> res) { CursorInfo::watchSurface(res); });
 
-    Protected::g_render      = hookOrSkip(OMASTATION_HL057_OR("Screenshare::CScreenshareFrame::render(Render::CRenderContext&)", "Screenshare::CScreenshareFrame::render()"), rc<const void*>(&Protected::hkRender<OMASTATION_HL057_OR(Render::CRenderContext&, )>), "showing protected windows to omastation");
+    Protected::g_render      = hookOrSkip(OMASTATION_HL057_OR("Screenshare::CScreenshareFrame::render(Render::CRenderContext&)", "Screenshare::CScreenshareFrame::render()"), rc<const void*>(&Protected::hkRender), "showing protected windows to omastation");
     Protected::g_storeTempFB = hookOrSkip("Screenshare::CScreenshareFrame::storeTempFB()", rc<const void*>(&Protected::hkStoreTempFB),
                                           "showing protected windows to omastation while a permission prompt is open");
     Cursor::g_warpAbsolute   = hookOrSkip(OMASTATION_HL057_OR("Pointer::CPointerManager::warpAbsolute(Hyprutils::Math::Vector2D, Hyprutils::Memory::CSharedPointer<IHID>, "
                                                                      "Hyprutils::Memory::CWeakPointer<Aquamarine::IOutput>)",
                                                                      "Pointer::CPointerManager::warpAbsolute(Hyprutils::Math::Vector2D, Hyprutils::Memory::CSharedPointer<IHID>)"),
-                                          rc<const void*>(&Cursor::hkWarpAbsolute<OMASTATION_HL057_OR(WP<Aquamarine::IOutput>, )>), "the hardware cursor fix for absolute motion");
+                                          rc<const void*>(&Cursor::hkWarpAbsolute), "the hardware cursor fix for absolute motion");
     SoftwareCursor::g_render = hookOrSkip(OMASTATION_HL057_OR("Pointer::CPointerManager::renderSoftwareCursorsFor(Render::CRenderContext&, ", "Pointer::CPointerManager::renderSoftwareCursorsFor(") "Hyprutils::Memory::CSharedPointer<Monitor::CMonitor>, "
                                           "std::chrono::time_point<std::chrono::_V2::steady_clock, std::chrono::duration<long, std::ratio<1l, 1000000000l> > > const&, "
                                           "Hyprutils::Math::CRegion&, std::optional<Hyprutils::Math::Vector2D>, bool, bool)",
-                                          rc<const void*>(&SoftwareCursor::hkRenderSoftwareCursorsFor<OMASTATION_HL057_OR(Render::CRenderContext&, )>), "RDP outputs' frames without the cursor (client-drawn pointers)");
+                                          rc<const void*>(&SoftwareCursor::hkRenderSoftwareCursorsFor), "RDP outputs' frames without the cursor (client-drawn pointers)");
     GoneMonitor::g_init = hookOrSkip("Screenshare::CScreenshareSession::init()", rc<const void*>(&GoneMonitor::hkInit), "the fix for capturing a window whose monitor is gone");
     // Only needed with the fix: it drops the sessions the fix stops.
     if (GoneMonitor::g_init)
@@ -1125,7 +1136,7 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
         CursorInfo::g_command = CursorInfo::registerCommand("omastation-cursor", true, CursorInfo::answer);
     } catch (...) { CursorInfo::g_command = nullptr; }
     if (!CursorInfo::g_command)
-        Log::logger->log(Log::ERR, "[omastation] cannot register `hyprctl omastation-cursor`: RDP pointer hotspots are estimated");
+        OMA_LOG(Log::ERR, "cannot register `hyprctl omastation-cursor`: RDP pointer hotspots are estimated");
     try {
         CursorInfo::g_imageCommand = CursorInfo::registerCommand("omastation-cursor-image", false, CursorInfo::imageAnswer);
     } catch (...) { CursorInfo::g_imageCommand = nullptr; }
@@ -1133,7 +1144,7 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
         Announce::g_command = registerCtl("omastation-announce", Announce::answer);
     } catch (...) { Announce::g_command = nullptr; }
     if (!Announce::g_command)
-        Log::logger->log(Log::ERR, "[omastation] cannot register `hyprctl omastation-announce`: bars may show the wrong workspace after an RDP connect");
+        OMA_LOG(Log::ERR, "cannot register `hyprctl omastation-announce`: bars may show the wrong workspace after an RDP connect");
     else
         Announce::g_onCreated = Event::bus()->m_events.workspace.OMASTATION_WORKSPACE_CREATED.listen([](PHLWORKSPACEREF ws) { Announce::onCreated(ws); });
 
