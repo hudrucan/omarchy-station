@@ -242,6 +242,7 @@ fn uprightHeight(f: *const wl.Frame) u32 {
 
 /// Without RDPGFX: the outputs composited into one picture, sent as bitmap updates (MS-RDPBCGR 2.2.7.1.2).
 fn pumpComposite(c: *Conn, d: *Desktop) Error!bool {
+    if (!channels.canSendFrame(c)) return false;
     const s = &c.surfaces;
     const dw = d.width();
     const dh = d.height();
@@ -453,4 +454,18 @@ pub fn clientLayout(c: *const Conn) multimon.Error!?multimon.Layout {
     const l = try multimon.layoutFromClientData(&c.client);
     try multimon.validateClientLayout(&l);
     return l;
+}
+
+test "composite admission waits for the legacy frame acknowledgement" {
+    var c: Conn = undefined;
+    c.ch = .{};
+    c.pacing = .{};
+    c.flow = .{};
+    c.fastpath_output = true;
+    c.ch.legacy.policy = .{ .lossless = .planar, .frame_ack = true };
+    c.ch.legacy.client_window = 1;
+    c.ch.legacy.unacked = 1;
+    // A refused frame must not touch the capture sources.
+    var d: Desktop = undefined;
+    try std.testing.expect(!try pumpComposite(&c, &d));
 }

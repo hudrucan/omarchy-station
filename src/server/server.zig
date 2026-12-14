@@ -31,5 +31,6 @@ pub const flow = @import("flow.zig");
 pub const autodetect = @import("autodetect.zig");
 
 test {
+    _ = @import("surfaces.zig");
     @import("std").testing.refAllDecls(@This());
 }
