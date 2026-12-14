@@ -265,12 +265,22 @@ pub const Kernel = struct {
     }
 
     pub fn dispatch(k: *Kernel) void {
-        // Readiness is taken from each fd below; this only refreshes the set.
         var evs: [16]c.struct_epoll_event = undefined;
-        _ = c.epoll_wait(k.epfd, &evs, evs.len, 0);
+        const n = c.epoll_wait(k.epfd, &evs, evs.len, 0);
         registry.reap();
-        var i: usize = 0;
-        while (i < k.mounts.items.len) : (i += 1) k.advance(k.mounts.items[i]);
+        // Level-triggered fds beyond this batch stay ready for the next pass.
+        for (k.mounts.items) |m| {
+            if (m.phase == .waiting) {
+                k.advance(m);
+                continue;
+            }
+            const fd = if (m.phase == .spawning) m.comm else m.fd;
+            for (evs[0..@intCast(@max(n, 0))]) |ev| {
+                if (ev.data.fd != fd and ev.data.fd != m.pidfd) continue;
+                k.advance(m);
+                break;
+            }
+        }
         // Reported after the walk: a handler may unmount.
         while (k.events.items.len > 0) {
             const e = k.events.orderedRemove(0);
