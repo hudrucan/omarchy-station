@@ -45,7 +45,7 @@ test-capture:
 	$(ZIG) build capbench $(ZIG_BUILD_FLAGS) -- --output BASE --mode dmabuf --diff verify --frames 60 --warmup 3 --check-every 1
 
 test-window-fit:
-	ZIG="$(ZIG)" OPTIMIZE="$(OPTIMIZE)" JOBS="$(JOBS)" python3 tests/window_fit.py
+	$(ZIG) build test-nested $(ZIG_BUILD_FLAGS)
 
 test-cursor: plugin
 	OMASTATION_PLUGIN="$(BUILD_DIR)/out/lib/omastation-plugin.so" python3 tests/cursor_snapshot.py
