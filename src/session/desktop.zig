@@ -133,8 +133,9 @@ pub const Desktop = struct {
     scale_watch: bool = false,
     /// Own RDP output rules not yet reported back by the watch, by output.
     own_rules: [multimon.max_monitors]RuleQueue = @splat(.{}),
-    /// Debounce live resizing; allow asynchronous monitor rules a bounded settle time.
-    fit_windows: ?struct { after_ms: i64, deadline_ms: i64, phase: window_fit.Phase = .resize } = null,
+    /// Floating windows to fit after a display change, and the ones fitted, to grow back.
+    fit_windows: window_fit.Schedule = .{},
+    fitted: window_fit.Memory = .{},
 
     monitors: []const hypr.MonitorState = &.{},
     workspaces: []const hypr.WorkspaceState = &.{},
@@ -443,7 +444,9 @@ pub const Desktop = struct {
 
         try d.connectWayland();
         d.live = true;
-        d.scheduleWindowFit();
+        // The desk's floats land on an output of another size.
+        d.fitted.clear();
+        d.fit_windows.request(nowMs());
     }
 
     fn connectWayland(d: *Desktop) Error!void {
@@ -615,6 +618,8 @@ pub const Desktop = struct {
     pub fn leave(d: *Desktop) void {
         defer if (!d.entered) {
             if (d.opts.recovery_marker) |path| _ = c.unlink(path.ptr);
+        d.fit_windows.cancel();
+        d.fitted.clear();
         };
         d.stopQueries();
         d.removeTwins();
@@ -1023,7 +1028,7 @@ pub const Desktop = struct {
         else
             console.planResize(arena.allocator(), d.monitors, .{ .width = d.fit.width, .height = d.fit.height, .scale = d.fit.scale() })) catch return;
         for (steps) |st| d.hyprCommand(st.cmd) catch |err| log.err("`{s}` failed: {t}", .{ st.cmd, err });
-        d.scheduleWindowFit();
+        d.fit_windows.request(nowMs());
         // The reload dropped the devices' output bindings too.
         if (d.touch_devs != 0) d.bindDevices();
     }
@@ -1231,6 +1236,25 @@ pub const Desktop = struct {
             switch (d.pollLocker(nowMs())) {
                 .pending => return .none,
                 .status => |st| if (st.authenticating and !st.fingerprint) {
+    /// Floating windows that a display change left off the RDP outputs or too big for them.
+    fn fitWindows(d: *Desktop) void {
+        if (!d.entered or d.desk_owns) return d.fit_windows.cancel();
+        // During a desk look its monitors are lit: the windows are fitted when the look ends.
+        if (d.contested_until_ms != null) return;
+        const now = nowMs();
+        const pass = d.fit_windows.due(now) orelse return;
+        window_fit.run(&d.ipc, d.gpa, &d.plan, &d.fitted, pass) catch |err| {
+            if (err == error.NotSettled) {
+                if (!d.fit_windows.notSettled(now)) log.warn("the RDP outputs never reached their planned mode: floating windows are left as they are", .{});
+            } else {
+                log.warn("fitting floating windows failed: {t}", .{err});
+                d.fit_windows.cancel();
+            }
+            return;
+        };
+        d.fit_windows.ran(now);
+    }
+
                     d.contested_until_ms = nowMs() + contested_check_ms;
                     return .none;
                 },
@@ -2137,6 +2161,7 @@ pub const Desktop = struct {
         log.info("RDP-{d} set to scale {d}% in the session (the client asks for {d}%): kept while it does", .{ r.index + 1, r.percent, client_percent });
         d.applyEffective();
     }
+        if (d.entered) d.fit_windows.request(nowMs());
 
     fn applyEffective(d: *Desktop) void {
         const eff = d.effectiveLayout();
@@ -2169,7 +2194,7 @@ pub const Desktop = struct {
         for (steps) |st| try d.hyprCommand(st.cmd);
         d.fit = fit;
         d.plan = singlePlan(fit, d.plan.outputs[0].x);
-        d.scheduleWindowFit();
+        d.fit_windows.request(nowMs());
         log.info("resized {s} to {d}x{d} scale {d:.4}", .{ console.rdp_output_name, fit.width, fit.height, fit.scale() });
         if (d.touch_mode != .off) d.reopenTouch();
     }
@@ -2217,7 +2242,6 @@ pub const Desktop = struct {
             } else d.hyprCommand(st.cmd) catch |err| log.warn("`{s}` failed: {t}", .{ st.cmd, err });
         }
         d.plan = plan;
-        d.scheduleWindowFit();
         d.fit = outputFit(&plan, 0);
         d.layout = if (l.count > 1) l.* else null;
         if (d.pointer_on >= plan.count) d.pointer_on = 0;
@@ -2240,36 +2264,6 @@ pub const Desktop = struct {
             try client.flush();
         };
         if (d.touch_mode != .off) d.reopenTouch();
-    }
-
-    fn scheduleWindowFit(d: *Desktop) void {
-        const now = nowMs();
-        d.fit_windows = .{ .after_ms = now + 250, .deadline_ms = now + 2500 };
-    }
-
-    fn fitWindows(d: *Desktop) void {
-        const pending = d.fit_windows orelse return;
-        if (!d.entered or d.desk_owns) {
-            d.fit_windows = null;
-            return;
-        }
-        const now = nowMs();
-        if (now < pending.after_ms) return;
-        window_fit.apply(&d.ipc, d.gpa, &d.plan, pending.phase) catch |err| {
-            if (err == error.OutputNotReady and now < pending.deadline_ms) {
-                d.fit_windows.?.after_ms = now + 100;
-                return;
-            }
-            log.warn("fitting floating windows after a display change failed: {t}", .{err});
-            d.fit_windows = null;
-            return;
-        };
-        if (pending.phase == .resize) {
-            // A client can asynchronously enforce its minimum and re-center after
-            // resizing. Re-read its actual size, then place it without resizing again.
-            d.fit_windows.?.phase = .position;
-            d.fit_windows.?.after_ms = now + 250;
-        } else d.fit_windows = null;
     }
 
     pub fn onScancode(d: *Desktop, code: u8, flags: u8) Error!void {
@@ -2987,6 +2981,16 @@ fn writeFileAtomic(gpa: std.mem.Allocator, path: [:0]const u8, parts: []const []
     }
     _ = c.close(fd);
     if (!ok or c.rename(tmp.ptr, path.ptr) != 0) {
+    /// How the fake Hyprland journals a command: cut short.
+    fn ipcLine(buf: *[64]u8, cmd: []const u8) []const u8 {
+        return std.fmt.bufPrint(buf, "ipc {s}", .{cmd[0..@min(cmd.len, 56)]}) catch unreachable;
+    }
+
+    fn journaled(t: *TestDesk, cmd: []const u8) bool {
+        var buf: [64]u8 = undefined;
+        return t.journal.find(ipcLine(&buf, cmd)) != null;
+    }
+
         _ = c.unlink(tmp.ptr);
         return error.WriteFailed;
     }
@@ -3017,6 +3021,40 @@ const TestDesk = struct {
     journal: FakeCompositor.Journal = .{},
     h: FakeCompositor.Harness = undefined,
     hy: *FakeHypr = undefined,
+test "a resize fits the floating windows once settled, not during a desk look, then places them" {
+    var t: TestDesk = .{};
+    try t.start(1);
+    defer t.stop();
+    const d = t.d;
+    // RDP-1 is 320x200: one window off its right edge, one too wide.
+    t.hy.clients_json =
+        \\[{"address":"0x10","stableId":"1","at":[900,20],"size":[100,50],"floating":true,"monitor":0,"workspace":{"id":1,"name":"1"}},
+        \\ {"address":"0x20","stableId":"2","at":[0,0],"size":[640,100],"floating":true,"monitor":0,"workspace":{"id":1,"name":"1"}}]
+    ;
+    try d.resize(320, 200, 100);
+    var buf: [3][256]u8 = undefined;
+    const off_edge = try hypr.formatMoveWindowPixel(&buf[0], 0x10, 220, 20);
+    const narrower = try hypr.formatResizeWindowPixel(&buf[1], 0x20, 320, 100);
+    const wide_back = try hypr.formatMoveWindowPixel(&buf[2], 0x20, 0, 0);
+    d.fitWindows();
+    try std.testing.expect(!t.journaled(off_edge)); // debounced
+    d.fit_windows.due_ms = nowMs();
+    d.contested_until_ms = nowMs() + 60_000;
+    d.fitWindows();
+    try std.testing.expect(!t.journaled(off_edge));
+    d.contested_until_ms = null;
+    d.fitWindows();
+    try std.testing.expect(t.journaled(off_edge));
+    var lines: [2][64]u8 = undefined;
+    try t.expectBefore(TestDesk.ipcLine(&lines[0], narrower), TestDesk.ipcLine(&lines[1], wide_back));
+    try std.testing.expectEqual(window_fit.Pass.place, d.fit_windows.pass);
+    try std.testing.expectEqual(2, d.fitted.len);
+    // Out of remote mode nothing is due.
+    d.entered = false;
+    d.fitWindows();
+    try std.testing.expect(d.fit_windows.due(std.math.maxInt(i64)) == null);
+}
+
     d: *Desktop = undefined,
 
     const names = [_][]const u8{ "RDP-1", "RDP-2", "RDP-3" };
