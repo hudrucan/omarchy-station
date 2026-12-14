@@ -175,6 +175,9 @@ are negotiated per connection.
 | `--frame-interval 16` | Target 16 ms between frames; default is 31 ms. Actual rate depends on encoding, client and connection. |
 | `--no-gpu-capture` | Use shared-memory capture and CPU change detection for troubleshooting. |
 | `--h264-encoder auto\|vaapi\|software` | Select automatic, VA-API hardware or OpenH264 software encoding. |
+| `--codecs LIST` | Choose a comma-separated list of graphics codecs, `all` (default) or `none`. Use `--codecs avc444` to offer AVC444 even when an AVC client doesn't request it. |
+| `--audio-quality dynamic\|medium\|high` | Set the highest playback quality a client may request. Default is `dynamic`. |
+| `--audio-max-bandwidth <bytes/s>` | Cap the bandwidth estimate for dynamic audio. Lower the default of 176400 for slow links. |
 | `--alt-drag auto\|on\|off` | Control Option/Alt mouse bindings; automatic for macOS/iOS clients. |
 
 The startup lock applies to an existing desktop. With `--login`, the listener
