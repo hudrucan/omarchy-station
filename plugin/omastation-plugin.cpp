@@ -21,16 +21,32 @@
 #include <hyprland/src/render/Texture.hpp>
 #include <hyprland/src/render/Renderer.hpp>
 #include <hyprland/src/desktop/view/WLSurface.hpp>
-#if __has_include(<hyprland/src/desktop/view/Window.hpp>)
-#include <hyprland/src/desktop/view/Window.hpp>
-#else
+#if __has_include(<hyprland/src/desktop/view/window/Window.hpp>)
 #include <hyprland/src/desktop/view/window/Window.hpp>
-#define OMASTATION_HYPRLAND_057_API
+#else
+#include <hyprland/src/desktop/view/Window.hpp>
 #endif
 #include <hyprland/src/desktop/view/LayerSurface.hpp>
 #include <hyprland/src/desktop/state/WindowState.hpp>
 #include <hyprland/src/desktop/state/LayerState.hpp>
 #include <hyprland/src/output/Monitor.hpp>
+// Hyprland 0.57 reworked IPC, workspaces and rendering (a render context passed along).
+#if __has_include(<hyprland/src/ipc/s2/S2.hpp>)
+#define OMASTATION_HL057 1
+#endif
+
+#ifdef OMASTATION_HL057
+#include <hyprland/src/ipc/s1/S1.hpp>
+#include <hyprland/src/ipc/s2/S2.hpp>
+static void postIPCEvent(std::string event, std::string data) {
+    IPC::Socket2::sock()->postEvent(IPC::Socket2::SEvent{.event = std::move(event), .data = std::move(data)});
+}
+#else
+#include <hyprland/src/managers/EventManager.hpp>
+static void postIPCEvent(std::string event, std::string data) {
+    g_pEventManager->postEvent(SHyprIPCEvent{.event = std::move(event), .data = std::move(data)});
+}
+#endif
 #include <hyprland/src/helpers/MiscFunctions.hpp>
 #include <hyprland/src/debug/log/Logger.hpp>
 
@@ -434,7 +450,7 @@ static constexpr const char* RDP_CURSOR_MARKER = "[rdp-frames-without-cursor]";
 
 namespace CursorInfo {
 
-#ifdef OMASTATION_HYPRLAND_057_API
+#ifdef OMASTATION_HL057
     using Command = IPC::Socket1::SCommand;
 #else
     using Command = SHyprCtlCommand;
@@ -443,7 +459,7 @@ namespace CursorInfo {
     static SP<Command> g_imageCommand;
 
     static SP<Command> registerCommand(const char* name, bool exact, std::string (*answer)(std::string_view)) {
-#ifdef OMASTATION_HYPRLAND_057_API
+#ifdef OMASTATION_HL057
         using namespace IPC::Socket1;
         return HyprlandAPI::registerHyprCtlCommand(g_handle, {
             .name = name,
@@ -725,6 +741,12 @@ static CFunctionHook* hookOrSkip(const std::string& demangled, const void* desti
     return nullptr;
 }
 
+#ifdef OMASTATION_HL057
+#define OMASTATION_HL057_OR(a, b) a
+#else
+#define OMASTATION_HL057_OR(a, b) b
+#endif
+
 APICALL EXPORT std::string PLUGIN_API_VERSION() {
     return HYPRLAND_API_VERSION;
 }
@@ -748,28 +770,17 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
     CursorInfo::g_newSurface = PROTO::compositor->m_events.newSurface.listen([](SP<CWLSurfaceResource> res) { CursorInfo::watchSurface(res); });
     PROTO::compositor->forEachSurface([](SP<CWLSurfaceResource> res) { CursorInfo::watchSurface(res); });
 
-#ifdef OMASTATION_HYPRLAND_057_API
-    Protected::g_render    = hookOrSkip("Screenshare::CScreenshareFrame::render(Render::CRenderContext&)",
-                                        rc<const void*>(&Protected::hkRender<Render::CRenderContext&>), "showing protected windows to omastation");
-    Cursor::g_warpAbsolute = hookOrSkip("Pointer::CPointerManager::warpAbsolute(Hyprutils::Math::Vector2D, Hyprutils::Memory::CSharedPointer<IHID>, "
-                                        "Hyprutils::Memory::CWeakPointer<Aquamarine::IOutput>)",
-                                        rc<const void*>(&Cursor::hkWarpAbsolute<WP<Aquamarine::IOutput>>), "the hardware cursor fix for absolute motion");
-    SoftwareCursor::g_render = hookOrSkip("Pointer::CPointerManager::renderSoftwareCursorsFor(Render::CRenderContext&, Hyprutils::Memory::CSharedPointer<Monitor::CMonitor>, "
-                                          "std::chrono::time_point<std::chrono::_V2::steady_clock, std::chrono::duration<long, std::ratio<1l, 1000000000l> > > const&, "
-                                          "Hyprutils::Math::CRegion&, std::optional<Hyprutils::Math::Vector2D>, bool, bool)",
-                                          rc<const void*>(&SoftwareCursor::hkRenderSoftwareCursorsFor<Render::CRenderContext&>),
-                                          "RDP outputs' frames without the cursor (client-drawn pointers)");
-#else
-    Protected::g_render    = hookOrSkip("Screenshare::CScreenshareFrame::render()", rc<const void*>(&Protected::hkRender<>), "showing protected windows to omastation");
-    Cursor::g_warpAbsolute   = hookOrSkip("Pointer::CPointerManager::warpAbsolute(Hyprutils::Math::Vector2D, Hyprutils::Memory::CSharedPointer<IHID>)",
-                                          rc<const void*>(&Cursor::hkWarpAbsolute<>), "the hardware cursor fix for absolute motion");
-    SoftwareCursor::g_render = hookOrSkip("Pointer::CPointerManager::renderSoftwareCursorsFor(Hyprutils::Memory::CSharedPointer<Monitor::CMonitor>, "
-                                          "std::chrono::time_point<std::chrono::_V2::steady_clock, std::chrono::duration<long, std::ratio<1l, 1000000000l> > > const&, "
-                                          "Hyprutils::Math::CRegion&, std::optional<Hyprutils::Math::Vector2D>, bool, bool)",
-                                          rc<const void*>(&SoftwareCursor::hkRenderSoftwareCursorsFor<>), "RDP outputs' frames without the cursor (client-drawn pointers)");
-#endif
+    Protected::g_render      = hookOrSkip(OMASTATION_HL057_OR("Screenshare::CScreenshareFrame::render(Render::CRenderContext&)", "Screenshare::CScreenshareFrame::render()"), rc<const void*>(&Protected::hkRender<OMASTATION_HL057_OR(Render::CRenderContext&, )>), "showing protected windows to omastation");
     Protected::g_storeTempFB = hookOrSkip("Screenshare::CScreenshareFrame::storeTempFB()", rc<const void*>(&Protected::hkStoreTempFB),
                                           "showing protected windows to omastation while a permission prompt is open");
+    Cursor::g_warpAbsolute   = hookOrSkip(OMASTATION_HL057_OR("Pointer::CPointerManager::warpAbsolute(Hyprutils::Math::Vector2D, Hyprutils::Memory::CSharedPointer<IHID>, "
+                                                                     "Hyprutils::Memory::CWeakPointer<Aquamarine::IOutput>)",
+                                                                     "Pointer::CPointerManager::warpAbsolute(Hyprutils::Math::Vector2D, Hyprutils::Memory::CSharedPointer<IHID>)"),
+                                          rc<const void*>(&Cursor::hkWarpAbsolute<OMASTATION_HL057_OR(WP<Aquamarine::IOutput>, )>), "the hardware cursor fix for absolute motion");
+    SoftwareCursor::g_render = hookOrSkip(OMASTATION_HL057_OR("Pointer::CPointerManager::renderSoftwareCursorsFor(Render::CRenderContext&, ", "Pointer::CPointerManager::renderSoftwareCursorsFor(") "Hyprutils::Memory::CSharedPointer<Monitor::CMonitor>, "
+                                          "std::chrono::time_point<std::chrono::_V2::steady_clock, std::chrono::duration<long, std::ratio<1l, 1000000000l> > > const&, "
+                                          "Hyprutils::Math::CRegion&, std::optional<Hyprutils::Math::Vector2D>, bool, bool)",
+                                          rc<const void*>(&SoftwareCursor::hkRenderSoftwareCursorsFor<OMASTATION_HL057_OR(Render::CRenderContext&, )>), "RDP outputs' frames without the cursor (client-drawn pointers)");
     GoneMonitor::g_init = hookOrSkip("Screenshare::CScreenshareSession::init()", rc<const void*>(&GoneMonitor::hkInit), "the fix for capturing a window whose monitor is gone");
     // Only needed with the fix: it drops the sessions the fix stops.
     if (GoneMonitor::g_init)
