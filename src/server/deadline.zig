@@ -15,14 +15,14 @@ const tick_ms = 250;
 /// a later connection's in the same slot once the reaper freed it.
 pub const Handle = struct { slot: ?usize = null, gen: u64 = 0 };
 
-/// A full table only means the newest connections run without a deadline.
+/// Bound the number of simultaneous handshakes.
 const max_entries = 1024;
 const Entry = struct { fd: c_int, start_ms: i64, gen: u64 };
 
 var entries: [max_entries]?Entry = @splat(null);
 var next_gen: u64 = 1;
 var mutex: std.atomic.Mutex = .unlocked;
-var reaper_running = std.atomic.Value(bool).init(false);
+var reaper_running = false; // protected by mutex
 
 fn lock() void {
     while (!mutex.tryLock()) std.Thread.yield() catch {};
@@ -32,10 +32,14 @@ fn unlock() void {
     mutex.unlock();
 }
 
-pub fn start(fd: c_int, now_ms: i64) Handle {
-    ensureReaper();
+pub fn start(fd: c_int, now_ms: i64) error{DeadlineUnavailable}!Handle {
     lock();
     defer unlock();
+    if (!reaper_running) {
+        const th = std.Thread.spawn(.{}, reaperLoop, .{}) catch return error.DeadlineUnavailable;
+        th.detach();
+        reaper_running = true;
+    }
     for (&entries, 0..) |*e, i| {
         if (e.* == null) {
             const gen = next_gen;
@@ -45,7 +49,7 @@ pub fn start(fd: c_int, now_ms: i64) Handle {
         }
     }
     log.warn("{d} connections in their connection sequence: no deadline for fd {d}", .{ max_entries, fd });
-    return .{};
+    return error.DeadlineUnavailable;
 }
 
 /// Restart the clock (Connection Confirm sent, 3.3.5.3.1).
@@ -90,16 +94,6 @@ pub fn reap(now_ms: i64) usize {
     return n;
 }
 
-fn ensureReaper() void {
-    if (reaper_running.swap(true, .acq_rel)) return;
-    const th = std.Thread.spawn(.{}, reaperLoop, .{}) catch |err| {
-        log.err("cannot start the connection deadline thread: {t}", .{err});
-        reaper_running.store(false, .release);
-        return;
-    };
-    th.detach();
-}
-
 fn reaperLoop() void {
     const ts: c.struct_timespec = .{ .tv_sec = 0, .tv_nsec = tick_ms * std.time.ns_per_ms };
     while (true) {
@@ -122,7 +116,7 @@ test "a connection is reaped only after more than 60 s, and never once stopped" 
 
     // Times far from the real clock so the background reaper leaves these alone.
     const t0: i64 = std.math.maxInt(i64) / 2;
-    var h = start(fds[0], t0);
+    var h = try start(fds[0], t0);
     try std.testing.expect(h.slot != null);
     try std.testing.expectEqual(@as(usize, 0), reap(t0 + timeout_ms)); // exactly 60 s: not yet
     restart(h, t0 + 1000); // Connection Confirm sent
@@ -133,7 +127,7 @@ test "a connection is reaped only after more than 60 s, and never once stopped" 
     stop(&h); // after being reaped: harmless
     try std.testing.expect(h.slot == null);
 
-    var h2 = start(fds[1], t0);
+    var h2 = try start(fds[1], t0);
     stop(&h2); // finished in time
     try std.testing.expectEqual(@as(usize, 0), reap(t0 + 10 * timeout_ms));
 }
@@ -150,10 +144,10 @@ test "late restart or stop on a reaped handle keeps the next connection's deadli
             _ = c.close(fd);
         };
         // The reaped connection's thread still holds its handle when a new connection gets the slot.
-        var old = start(fds[0], t0);
+        var old = try start(fds[0], t0);
         _ = reap(late);
         try std.testing.expect(shutDown(fds[1]));
-        var new = start(fds[2], t0);
+        var new = try start(fds[2], t0);
         try std.testing.expectEqual(old.slot, new.slot);
         if (by_stop) stop(&old) else restart(old, t0 + 10 * timeout_ms); // stop: Conn.deinit
         _ = reap(late);

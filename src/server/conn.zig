@@ -46,6 +46,7 @@ const c = @import("c");
 const log = std.log.scoped(.conn);
 
 pub const Error = error{
+    DeadlineUnavailable,
     ProtocolError,
     ClientDisconnected,
     UnsupportedSecurity,
@@ -461,7 +462,7 @@ pub const Conn = struct {
 
     pub fn run(self: *Conn) Error!void {
         self.sequence_start_ms = nowMs();
-        self.deadline = deadline.start(self.t.fd, self.sequence_start_ms);
+        self.deadline = try deadline.start(self.t.fd, self.sequence_start_ms);
         try self.negotiate();
         try self.mcsConnect();
         try self.channelJoins();
