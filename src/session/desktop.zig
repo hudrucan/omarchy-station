@@ -1414,7 +1414,10 @@ pub const Desktop = struct {
             .{ .fd = d.events_fd, .events = c.POLLIN, .revents = 0 },
             .{ .fd = d.waylandFd(), .events = c.POLLIN, .revents = 0 },
         };
-        if (c.poll(&fds, fds.len, @intCast(@min(until_ms - now, 1000))) < 0) return .none;
+        // A reload seen while lingering still re-applies remote mode once it settles.
+        var wait_ms = @min(until_ms - now, 1000);
+        if (d.reapply_due_ms) |due| wait_ms = @max(0, @min(wait_ms, due - now));
+        if (c.poll(&fds, fds.len, @intCast(wait_ms)) < 0) return .none;
         if (fds[0].revents != 0) return .woken;
         d.refenceIfLost();
         if (fds[1].revents != 0) _ = d.readHelper() catch d.helperLost();
@@ -1425,6 +1428,7 @@ pub const Desktop = struct {
         }
         if (fds[2].revents != 0) d.readEvents();
         if (fds[3].revents != 0) d.dispatch() catch return .lost;
+        d.reapplyIfDue(nowMs());
         return if (nowMs() >= until_ms) .expired else .none;
     }
 
@@ -1728,7 +1732,8 @@ pub const Desktop = struct {
                 // Typing again while the lock screen still checks costs a faillock attempt.
                 if (u.locker_answers and now < u.typed_ms + unlock_check_max_ms) switch (d.pollLocker(now)) {
                     .pending => return,
-                    .status => |st| if (st.authenticating) {
+                    // An enrolled fingerprint reports a check for as long as it is locked.
+                    .status => |st| if (st.authenticating and !st.fingerprint) {
                         u.deadline_ms = now + 500;
                         u.asked_ms = now + 100;
                         return;
