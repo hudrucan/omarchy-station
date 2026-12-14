@@ -175,22 +175,15 @@ pub const Encoder = struct {
             if (!ok) return unsupported("same-view references (ref_pic_list_modification)");
             e.need_idr = true; // the client never saw the probe frames
         } else if (opts.conversion == .fused) {
-            const full = e.fusedFullRange() catch |err| switch (err) {
-                error.OutOfMemory => return err,
-                else => false,
-            };
-            if (full) {
-                e.need_idr = true; // the client never saw the probe frame
-            } else {
-                // MS-RDPEGFX 3.3.8.3.1 requires full range; radeonsi's EFC emits studio range.
-                log.warn("{s}: fused RGB->NV12 conversion unavailable or not full range, using vpp", .{e.vendor});
+            if (try fusedFallback(e.fusedFullRange())) |why| {
+                log.warn("{s}: fused RGB->NV12 conversion {s}, using vpp", .{ e.vendor, why });
                 e.releaseVa();
                 e.hdr.deinit(gpa);
                 var vpp = opts;
                 vpp.conversion = .vpp;
                 e = fresh(gpa, vpp, geo, dev);
                 try e.setup();
-            }
+            } else e.need_idr = true; // the client never saw the probe frame
         }
         log.debug("{s} ({s}): {d}x{d} (coded {d}x{d}) {t} level {d}, {t} {d} kbit/s, conversion {t}", .{
             e.node,       e.vendor,        opts.width,        opts.height,         geo.codedWidth(),  geo.codedHeight(),
@@ -218,6 +211,17 @@ pub const Encoder = struct {
             .vendor = vendorOf(dpy),
             .bitrate = opts.bitrate,
         };
+    }
+
+    /// Why `fusedFullRange`'s outcome rules the fused conversion out (null: it is used).
+    fn fusedFallback(probe: Error!bool) Error!?[]const u8 {
+        const full = probe catch |err| return switch (err) {
+            error.OutOfMemory => err,
+            error.Unsupported => "is not supported by the encoder",
+            else => "failed",
+        };
+        // MS-RDPEGFX 3.3.8.3.1 requires full range; radeonsi's EFC emits studio range.
+        return if (full) null else "is not full range";
     }
 
     /// Encodes a half black, half white frame and checks the NV12 output is full range.
@@ -1223,6 +1227,15 @@ fn haveGpu() bool {
     return false;
 }
 
+test "fused conversion: a refused buffer type, a failure or studio range fall back to vpp" {
+    // BufList reports a refused optional processing buffer as error.Unsupported.
+    try testing.expectEqualStrings("is not supported by the encoder", (try Encoder.fusedFallback(error.Unsupported)).?);
+    try testing.expectEqualStrings("failed", (try Encoder.fusedFallback(error.Vaapi)).?);
+    try testing.expectEqualStrings("is not full range", (try Encoder.fusedFallback(false)).?);
+    try testing.expectEqual(null, try Encoder.fusedFallback(true));
+    try testing.expectError(error.OutOfMemory, Encoder.fusedFallback(error.OutOfMemory));
+}
+
 test "render node names" {
     try testing.expectEqualStrings("/dev/dri/renderD128", render_nodes[0]);
     try testing.expectEqualStrings("/dev/dri/renderD191", render_nodes[63]);
@@ -1426,6 +1439,58 @@ test "GPU: AVC420 at odd sizes: coded-size input, the picture converted into its
         };
         try testing.expectEqual(0, off);
         for (uv) |v| try testing.expect(@abs(@as(i32, v) - 128) <= 3);
+    }
+}
+
+/// BGRX with neighbouring pixels apart in every channel; `w` x `h` of a `pw` x `ph` picture, its
+/// last column and row repeated past it.
+fn fillColourPattern(buf: []u8, w: u32, h: u32, pw: u32, ph: u32) void {
+    for (0..h) |y| for (0..w) |x| {
+        const sx = @min(x, pw - 1);
+        const sy = @min(y, ph - 1);
+        buf[(y * w + x) * 4 ..][0..4].* = .{ @truncate(sx * 37 + sy * 11), @truncate(sx * 5 + sy * 71), @truncate(sx * 19 ^ sy * 3), 0 };
+    };
+}
+
+test "GPU: AVC420 at an odd size converts as the even size with the edges repeated, chroma unscaled" {
+    if (!haveGpu()) return error.SkipZigTest;
+    const gpa = testing.allocator;
+    // Converting the odd rectangle itself, radeonsi scaled the chroma: 90% of it differed at
+    // 1001x777; at 1001x700 none at the left edge, most at the right.
+    for ([_][2]u32{ .{ 1001, 777 }, .{ 1001, 700 }, .{ 1000, 777 }, .{ 333, 211 } }) |size| {
+        for ([_]ColorConversion{ .vpp, .fused }) |conversion| {
+            const w = size[0];
+            const h = size[1];
+            const ew = (w + 1) & ~@as(u32, 1);
+            const eh = (h + 1) & ~@as(u32, 1);
+            // The odd picture's NV12, then the even one's.
+            var y: [2][]u8 = undefined;
+            var uv: [2][]u8 = undefined;
+            for (&y, &uv) |*a, *b| {
+                a.* = try gpa.alloc(u8, @as(usize, w) * h);
+                b.* = try gpa.alloc(u8, @as(usize, ew) * (eh / 2));
+            }
+            defer for (y, uv) |a, b| {
+                gpa.free(a);
+                gpa.free(b);
+            };
+            for (y, uv, [_]u32{ w, ew }, [_]u32{ h, eh }) |py, puv, pw, ph| {
+                var enc = Encoder.init(gpa, .{ .width = pw, .height = ph, .crop = false, .rate_control = .cqp, .conversion = conversion, .verify = true }) catch |err| switch (err) {
+                    error.Unsupported, error.VaInit, error.OpenDevice => return error.SkipZigTest,
+                    else => return err,
+                };
+                defer enc.deinit();
+                const px = try gpa.alloc(u8, @as(usize, pw) * ph * 4);
+                defer gpa.free(px);
+                fillColourPattern(px, pw, ph, w, h);
+                var out: std.ArrayList(u8) = .empty;
+                defer out.deinit(gpa);
+                _ = try enc.encode(px, @as(usize, pw) * 4, false, &out);
+                try enc.readInput(.main, w, h, py, puv);
+            }
+            try testing.expectEqualSlices(u8, y[1], y[0]);
+            try testing.expectEqualSlices(u8, uv[1], uv[0]);
+        }
     }
 }
 
